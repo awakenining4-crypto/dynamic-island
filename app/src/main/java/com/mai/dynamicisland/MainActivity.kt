@@ -1,0 +1,353 @@
+package com.mai.dynamicisland
+
+import android.app.Activity
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.*
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.*
+
+private const val PINK = 0xFFFF2D8A.toInt()
+private const val PINK_DARK = 0xFFC2185B.toInt()
+private const val PINK_SOFT = 0xFFFFE3EF.toInt()
+private const val INK = 0xFF2B0A1C.toInt()
+private const val MUTED = 0xFF8A5A73.toInt()
+
+class MainActivity : Activity() {
+    private var screen: SettingsScreen? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val sc = SettingsScreen(this) { recreate() }
+        screen = sc
+        setContentView(sc.view)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        Island.statusListener = { runOnUiThread { screen?.updateStatus() } }
+        IslandNotificationService.instance?.let { Island.tryOverlayHost(it) }
+        screen?.updateStatus()
+    }
+
+    override fun onPause() { super.onPause(); Island.statusListener = null }
+}
+
+class SettingsScreen(private val ctx: Context, private val rebuild: () -> Unit) {
+    val view: View
+    private val d by lazy { ctx.resources.displayMetrics.density }
+    private fun dp(v: Int) = (v * d).toInt()
+    private lateinit var root: LinearLayout
+    private lateinit var preview: PreviewView
+    private val stepViews = ArrayList<Pair<TextView, () -> Boolean>>()
+    private lateinit var statusLine: TextView
+
+    private val colors = listOf(
+        "Hot pink" to 0xFFFF2D8A.toInt(), "Rose" to 0xFFFF5C93.toInt(), "Bubblegum" to 0xFFFF77C8.toInt(),
+        "Magenta" to 0xFFD6007E.toInt(), "Lilac" to 0xFFB45CFF.toInt(), "Blue" to 0xFF2F7BFF.toInt(),
+        "Mint" to 0xFF00B8A9.toInt(), "Black" to 0xFF000000.toInt()
+    )
+
+
+    init {
+        val scroll = ScrollView(ctx).apply { setBackgroundColor(0xFFFFF3F8.toInt()); fitsSystemWindows = true; isVerticalScrollBarEnabled = false }
+        root = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(18), dp(18), dp(28)) }
+        scroll.addView(root)
+        view = scroll
+        build()
+        updateStatus()
+    }
+
+    private fun sp() = Prefs.sp(ctx)
+
+    private fun build() {
+        // Header
+        root.addView(TextView(ctx).apply {
+            text = "Dynamic Island"; textSize = 30f; setTextColor(INK); typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        })
+        root.addView(TextView(ctx).apply {
+            text = "A pink island for any Android phone"; textSize = 15f; setTextColor(PINK_DARK); setPadding(0, dp(2), 0, dp(14))
+        })
+        preview = PreviewView(ctx)
+        root.addView(preview, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(150)).apply { bottomMargin = dp(14) })
+
+        // Setup
+        card("Setup") { c ->
+            statusLine = TextView(ctx).apply { textSize = 13f; setTextColor(MUTED); setPadding(0, 0, 0, dp(8)) }
+            c.addView(statusLine)
+            step(c, 1, "Accessibility", "Lets the island draw over the status bar. Find \"Dynamic Island\" in the list and switch it on.",
+                { a11yOn() }) { open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+            step(c, 2, "Notification access", "Needed for notifications, music and calls. Switch on \"Dynamic Island\".",
+                { notifOn() }) {
+                open(Intent(if (Build.VERSION.SDK_INT >= 22) Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS else "android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
+            }
+            step(c, 3, "Display over apps (optional)", "Backup only, if your phone won't allow the accessibility switch.",
+                { Island.canDrawOverlays(ctx) }) {
+                if (Build.VERSION.SDK_INT >= 23) open(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}")))
+            }
+            if (Build.VERSION.SDK_INT >= 33) {
+                c.addView(TextView(ctx).apply {
+                    text = "Switch greyed out? Open App info → ⋮ (top right) → \"Allow restricted settings\", then try step 1 again."
+                    textSize = 13f; setTextColor(MUTED); setPadding(0, dp(6), 0, dp(6))
+                })
+                c.addView(pillButton("Open App info", outline = true) {
+                    open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")))
+                })
+            }
+        }
+
+        card("Island") { c ->
+            switchRow(c, "Island on", "Show the pill at the top of the screen", Prefs.ENABLED, true)
+        }
+
+        card("Size & position") { c ->
+            slider(c, "Width", Prefs.WIDTH, 120, 70, 240, "dp")
+            slider(c, "Height", Prefs.HEIGHT, 34, 22, 52, "dp")
+            slider(c, "Distance from top", Prefs.OFFSET_Y, 6, 0, 80, "dp")
+            slider(c, "Left ↔ right", Prefs.HPOS, 50, 10, 90, "%")
+            c.addView(pillButton("Center it", outline = true) { sp().edit().putInt(Prefs.HPOS, 50).apply(); rebuild() })
+        }
+
+        card("Color") { c ->
+            val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            val hs = HorizontalScrollView(ctx).apply { isHorizontalScrollBarEnabled = false; addView(row) }
+            val sel = sp().getInt(Prefs.COLOR, DEFAULT_COLOR)
+            colors.forEach { (name, col) ->
+                val v = View(ctx)
+                v.contentDescription = name
+                v.background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    if (col != Color.BLACK) { colors = intArrayOf(IslandView.lighten(col, 0.25f), IslandView.darken(col, 0.1f)); orientation = GradientDrawable.Orientation.TL_BR }
+                    else setColor(col)
+                    setStroke(if (col == sel) dp(3) else 0, INK)
+                }
+                v.setOnClickListener { sp().edit().putInt(Prefs.COLOR, col).apply(); rebuild() }
+                row.addView(v, LinearLayout.LayoutParams(dp(40), dp(40)).apply { rightMargin = dp(10) })
+            }
+            c.addView(hs)
+            c.addView(TextView(ctx).apply { text = colors.firstOrNull { it.second == sel }?.first ?: "Custom"; setTextColor(MUTED); textSize = 13f; setPadding(0, dp(8), 0, 0) })
+            switchRow(c, "Shiny gradient", "Soft glossy shade across the pill", Prefs.GRADIENT, true)
+        }
+
+        card("Features") { c ->
+            switchRow(c, "Notifications", "Pops open with the app icon, title and text", Prefs.F_NOTIF, true)
+            switchRow(c, "Music", "Album art and play / pause / next / back", Prefs.F_MEDIA, true)
+            switchRow(c, "Waveform", "Little dancing bars while music plays", Prefs.F_WAVE, true)
+            switchRow(c, "Charging", "Shows battery % when you plug in", Prefs.F_CHARGE, true)
+            switchRow(c, "Calls", "Caller name with answer and decline", Prefs.F_CALL, true)
+            slider(c, "Notification stays for", Prefs.DURATION, 4, 2, 10, "s")
+        }
+
+        card("Try it") { c ->
+            c.addView(TextView(ctx).apply { text = "Tap: open  •  Hold: expand  •  Swipe up: dismiss"; textSize = 13f; setTextColor(MUTED); setPadding(0, 0, 0, dp(10)) })
+            val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(pillButton("Notification") { demo { Island.demoNotification(ctx) } }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
+            row.addView(pillButton("Music") { demo { Island.demoMedia() } }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
+            row.addView(pillButton("Charging") { demo { Island.demoCharge() } }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            c.addView(row)
+        }
+
+        root.addView(pillButton("Reset to defaults", outline = true) { sp().edit().clear().apply(); rebuild() })
+        root.addView(TextView(ctx).apply {
+            text = "Version 1.0.0 • Works on Android 6 and newer"; gravity = Gravity.CENTER; textSize = 12f; setTextColor(MUTED); setPadding(0, dp(16), 0, 0)
+        })
+    }
+
+    private fun demo(f: () -> Unit) {
+        if (!Island.isShowing) {
+            Toast.makeText(ctx, if (!sp().getBoolean(Prefs.ENABLED, true)) "Turn the island on first" else "Finish setup step 1 first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        f()
+    }
+
+    fun updateStatus() {
+        stepViews.forEach { (chip, ok) -> styleChip(chip, ok()) }
+        if (!::statusLine.isInitialized) return
+        statusLine.text = when {
+            !sp().getBoolean(Prefs.ENABLED, true) -> "Island is switched off."
+            Island.isShowing && Island.hostName == "accessibility" -> if (notifOn()) "All set! Your island is live 💗" else "Island is live. Turn on step 2 for notifications and music."
+            Island.isShowing -> "Island is live (backup mode). Step 1 gives the best result."
+            else -> "Do steps 1 and 2 below to start your island."
+        }
+        preview.invalidate()
+    }
+
+    private fun a11yOn(): Boolean {
+        if (IslandAccessibilityService.running) return true
+        val s = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
+        return s.split(':').any { ComponentName.unflattenFromString(it)?.let { c -> c.packageName == ctx.packageName } == true }
+    }
+
+    private fun notifOn(): Boolean {
+        if (IslandNotificationService.connected) return true
+        val s = Settings.Secure.getString(ctx.contentResolver, "enabled_notification_listeners") ?: return false
+        return s.split(':').any { ComponentName.unflattenFromString(it)?.packageName == ctx.packageName }
+    }
+
+    private fun open(i: Intent) {
+        try { ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        catch (t: Throwable) {
+            try { ctx.startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Throwable) {}
+            Toast.makeText(ctx, "Open Settings and search for \"Dynamic Island\"", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    // ---------- UI helpers ----------
+    private fun card(title: String, body: (LinearLayout) -> Unit) {
+        val c = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(16))
+            background = GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(22).toFloat(); setStroke(dp(1), 0xFFFFD6E8.toInt()) }
+            elevation = dp(1).toFloat()
+        }
+        c.addView(TextView(ctx).apply { text = title; textSize = 17f; setTextColor(INK); typeface = Typeface.DEFAULT_BOLD; setPadding(0, 0, 0, dp(10)) })
+        body(c)
+        root.addView(c, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(14) })
+    }
+
+    private fun step(c: LinearLayout, n: Int, title: String, desc: String, ok: () -> Boolean, action: () -> Unit) {
+        val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(8), 0, dp(8)) }
+        row.background = ripple(Color.TRANSPARENT, dp(14).toFloat())
+        val num = TextView(ctx).apply {
+            text = "$n"; gravity = Gravity.CENTER; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; colors = intArrayOf(0xFFFF6FB1.toInt(), PINK); orientation = GradientDrawable.Orientation.TL_BR }
+        }
+        row.addView(num, LinearLayout.LayoutParams(dp(30), dp(30)).apply { rightMargin = dp(12) })
+        val texts = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        texts.addView(TextView(ctx).apply { text = title; textSize = 15f; setTextColor(INK); typeface = Typeface.DEFAULT_BOLD })
+        texts.addView(TextView(ctx).apply { text = desc; textSize = 13f; setTextColor(MUTED) })
+        row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val chip = TextView(ctx).apply { textSize = 13f; typeface = Typeface.DEFAULT_BOLD; setPadding(dp(12), dp(6), dp(12), dp(6)) }
+        row.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) })
+        row.setOnClickListener { action() }
+        chip.setOnClickListener { action() }
+        stepViews.add(chip to ok)
+        styleChip(chip, ok())
+        c.addView(row)
+    }
+
+    private fun styleChip(chip: TextView, on: Boolean) {
+        chip.text = if (on) "✓ On" else "Turn on"
+        chip.setTextColor(if (on) 0xFF1B8A4B.toInt() else Color.WHITE)
+        chip.background = GradientDrawable().apply { cornerRadius = dp(20).toFloat(); setColor(if (on) 0xFFDDF7E8.toInt() else PINK) }
+    }
+
+    private fun switchRow(c: LinearLayout, title: String, desc: String, key: String, def: Boolean) {
+        val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(6), 0, dp(6)) }
+        val texts = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        texts.addView(TextView(ctx).apply { text = title; textSize = 15f; setTextColor(INK) })
+        texts.addView(TextView(ctx).apply { text = desc; textSize = 12.5f; setTextColor(MUTED) })
+        row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val sw = Switch(ctx)
+        sw.isChecked = sp().getBoolean(key, def)
+        val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+        sw.thumbTintList = ColorStateList(states, intArrayOf(PINK, 0xFFF5F0F3.toInt()))
+        sw.trackTintList = ColorStateList(states, intArrayOf(0xFFFF9CC8.toInt(), 0xFFD9C6D0.toInt()))
+        sw.setOnCheckedChangeListener { _, on -> sp().edit().putBoolean(key, on).apply(); preview.invalidate(); updateStatus() }
+        row.addView(sw)
+        row.setOnClickListener { sw.toggle() }
+        c.addView(row)
+    }
+
+    private fun slider(c: LinearLayout, title: String, key: String, def: Int, min: Int, max: Int, unit: String) {
+        val head = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(6), 0, 0) }
+        head.addView(TextView(ctx).apply { text = title; textSize = 15f; setTextColor(INK) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val value = TextView(ctx).apply { textSize = 14f; setTextColor(PINK_DARK); typeface = Typeface.DEFAULT_BOLD }
+        head.addView(value)
+        c.addView(head)
+        val sb = SeekBar(ctx)
+        sb.max = max - min
+        val cur = sp().getInt(key, def).coerceIn(min, max)
+        sb.progress = cur - min
+        value.text = "$cur $unit"
+        sb.progressTintList = ColorStateList.valueOf(PINK)
+        sb.thumbTintList = ColorStateList.valueOf(PINK)
+        sb.progressBackgroundTintList = ColorStateList.valueOf(0xFFFFC2DC.toInt())
+        sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) {
+                value.text = "${p + min} $unit"
+                if (fromUser) { sp().edit().putInt(key, p + min).apply(); preview.invalidate() }
+            }
+            override fun onStartTrackingTouch(s: SeekBar) {}
+            override fun onStopTrackingTouch(s: SeekBar) {}
+        })
+        c.addView(sb, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2); bottomMargin = dp(4) })
+    }
+
+    private fun pillButton(label: String, outline: Boolean = false, onClick: () -> Unit): TextView = TextView(ctx).apply {
+        text = label; gravity = Gravity.CENTER; textSize = 14f; typeface = Typeface.DEFAULT_BOLD
+        maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+        setPadding(dp(14), dp(11), dp(14), dp(11))
+        setTextColor(if (outline) PINK_DARK else Color.WHITE)
+        background = if (outline) ripple(PINK_SOFT, dp(24).toFloat()) else RippleDrawable(ColorStateList.valueOf(0x55FFFFFF),
+            GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(0xFFFF5FA8.toInt(), PINK)).apply { cornerRadius = dp(24).toFloat() }, null)
+        setOnClickListener { onClick() }
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) }
+    }
+
+    private fun ripple(bg: Int, r: Float) = RippleDrawable(ColorStateList.valueOf(0x33FF2D8A),
+        GradientDrawable().apply { setColor(bg); cornerRadius = r }, GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = r })
+}
+
+/** Little phone-top mock that shows the pill with the current settings. */
+class PreviewView(ctx: Context) : View(ctx) {
+    private val d = resources.displayMetrics.density
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val r = RectF()
+
+    override fun onDraw(c: Canvas) {
+        val s = Prefs.load(context)
+        val w = width.toFloat(); val h = height.toFloat()
+        // phone screen
+        p.shader = LinearGradient(0f, 0f, w, h, 0xFFFFD1E6.toInt(), 0xFFFFF0F7.toInt(), Shader.TileMode.CLAMP)
+        r.set(0f, 0f, w, h); c.drawRoundRect(r, 24 * d, 24 * d, p)
+        p.shader = null
+        // fake status bar text
+        p.color = 0xFF6B3A55.toInt(); p.textSize = 12 * d; p.isFakeBoldText = true
+        c.drawText("9:41", 18 * d, 22 * d, p)
+        c.drawText("85%", w - 18 * d - p.measureText("85%"), 22 * d, p)
+        p.isFakeBoldText = false
+        // map real screen width to this mock
+        val screenW = resources.displayMetrics.widthPixels.toFloat()
+        val k = w / screenW
+        val pw = s.width * d * k * 1.25f + s.height * d * k * 1.5f * (if (s.media) 1 else 0)
+        val ph = s.height * d * k * 1.25f
+        val cx = w * s.hpos / 100f
+        val top = 6 * d + s.offsetY * d * k
+        r.set(cx - pw / 2, top, cx + pw / 2, top + ph)
+        if (!s.enabled) p.alpha = 70
+        p.shader = if (s.gradient) LinearGradient(r.left, r.top, r.right, r.bottom, IslandView.lighten(s.color, 0.22f), IslandView.darken(s.color, 0.12f), Shader.TileMode.CLAMP) else null
+        if (!s.gradient) p.color = s.color
+        c.drawRoundRect(r, ph / 2, ph / 2, p)
+        p.shader = null
+        if (s.media && s.enabled) {
+            p.color = 0xFFFFB3D9.toInt()
+            c.drawCircle(r.left + ph * 0.55f, r.centerY(), ph * 0.34f, p)
+            p.color = Color.WHITE
+            val t = System.currentTimeMillis() / 1000f
+            val bw = ph * 0.09f
+            for (i in 0 until 4) {
+                val amp = if (s.wave) 0.3f + 0.7f * Math.abs(Math.sin((t * (5 + i) + i).toDouble())).toFloat() else 0.25f
+                val bh = ph * 0.5f * amp
+                val x = r.right - ph * 0.9f + i * bw * 2
+                c.drawRoundRect(x, r.centerY() - bh / 2, x + bw, r.centerY() + bh / 2, bw / 2, bw / 2, p)
+            }
+            if (s.wave) postInvalidateDelayed(50)
+        }
+        p.color = 0xFF8A5A73.toInt(); p.textSize = 13 * d; p.alpha = 255
+        val label = "Live preview"
+        c.drawText(label, w / 2 - p.measureText(label) / 2, h - 16 * d, p)
+    }
+}

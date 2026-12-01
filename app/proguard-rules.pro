@@ -1,0 +1,1 @@
+-keep class com.mai.dynamicisland.** extends android.app.Service { *; }

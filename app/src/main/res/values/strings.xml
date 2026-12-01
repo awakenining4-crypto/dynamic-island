@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Dynamic Island</string>
+    <string name="accessibility_desc">Draws the pink Dynamic Island pill at the top of your screen. It does not read what is on your screen.</string>
+</resources>
