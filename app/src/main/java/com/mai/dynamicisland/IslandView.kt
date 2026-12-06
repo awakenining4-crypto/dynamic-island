@@ -20,7 +20,7 @@ class SpringInterpolator(private val damping: Float, private val freq: Float) : 
         if (t >= 1f) 1f else (1f - exp(-damping * t) * cos(freq * t))
 }
 
-enum class Mode { COMPACT, NOTIF, MEDIA, CHARGE, CALL }
+enum class Mode { COMPACT, NOTIF, MEDIA, CHARGE, CALL, CLIPS }
 enum class Compact { NONE, MEDIA, CHARGE, CALL }
 
 interface IslandActions {
@@ -50,6 +50,8 @@ class IslandView(ctx: Context, private val actions: IslandActions) : View(ctx) {
     var battery = -1
     var charging = false
     var hiddenByUser = false
+    var clips: List<Clips.Clip> = emptyList()
+    var clipScroll = 0f
 
     private val cur = RectF()
     private val from = RectF()
@@ -91,7 +93,9 @@ class IslandView(ctx: Context, private val actions: IslandActions) : View(ctx) {
     fun updateScreen(w: Int) { screenW = w; refresh(false) }
 
     // ---------- geometry ----------
-    private fun compactWidthExtra(k: Compact) = if (k == Compact.NONE) 0f else dp(settings.height * 1.5f)
+    private fun clipsSlot(h: Float = dp(settings.height.toFloat())) = if (settings.clips) h * 1.15f else 0f
+    private fun compactWidthExtra(k: Compact) =
+        (if (k == Compact.NONE) 0f else dp(settings.height * 1.5f)) + clipsSlot()
 
     private fun compactRect(k: Compact, out: RectF) {
         val w = dp(settings.width.toFloat()) + compactWidthExtra(k)
@@ -106,7 +110,14 @@ class IslandView(ctx: Context, private val actions: IslandActions) : View(ctx) {
 
     private fun expandedRect(m: Mode, out: RectF) {
         val w = min(screenW - dp(20f), dp(400f))
-        val h = dp(when (m) { Mode.NOTIF -> 74f; Mode.MEDIA -> 150f; Mode.CHARGE -> 58f; Mode.CALL -> 82f; else -> settings.height.toFloat() })
+        val h = dp(when (m) {
+            Mode.NOTIF -> 74f; Mode.MEDIA -> 150f; Mode.CHARGE -> 58f; Mode.CALL -> 82f
+            Mode.CLIPS -> {
+                val rows = if (clips.isEmpty()) 1 else min(clips.size, 5)
+                50f + 44f * rows + if (clips.size > 5) 8f else 0f
+            }
+            else -> settings.height.toFloat()
+        })
         val left = (centerX() - w / 2f).coerceIn(dp(10f), max(dp(10f), screenW - w - dp(10f)))
         val top = dp(settings.offsetY.toFloat())
         out.set(left, top, left + w, top + h)
@@ -241,30 +252,33 @@ class IslandView(ctx: Context, private val actions: IslandActions) : View(ctx) {
                 Mode.MEDIA -> drawMedia(c, a)
                 Mode.CHARGE -> drawCharge(c, a)
                 Mode.CALL -> notif?.let { drawCall(c, it, a) }
+                Mode.CLIPS -> drawClips(c, a)
             }
             c.restore()
         }
         c.restore()
         val waving = (shownMode == Mode.COMPACT && shownCompact == Compact.MEDIA || shownMode == Mode.MEDIA) &&
             media?.playing == true && settings.wave && !hiddenByUser
-        if (waving) postInvalidateDelayed(40) // ~25 fps for the waveform only
+        if (waving || Clips.playing) postInvalidateDelayed(40)
     }
 
     private fun drawCompact(c: Canvas, a: Int) {
         val h = cur.height()
         val cy = cur.centerY()
+        val slot = clipsSlot(h)
+        val right = cur.right - slot
         when (shownCompact) {
             Compact.NONE -> {}
             Compact.MEDIA -> {
                 val r = h * 0.36f
                 drawRoundBitmap(c, media?.art, cur.left + h * 0.55f - r, cy - r, r * 2, r, a)
-                if (settings.wave) drawWave(c, cur.right - h * 0.55f, cy, h * 0.55f, h, a)
+                if (settings.wave) drawWave(c, right - h * 0.55f, cy, h * 0.55f, h, a)
             }
             Compact.CHARGE -> {
                 drawBolt(c, cur.left + h * 0.58f, cy, h * 0.52f, 0xFF7CFFB0.toInt(), a)
                 small.alpha = a; small.textSize = h * 0.38f
                 val t = "$battery%"
-                c.drawText(t, cur.right - h * 0.4f - small.measureText(t), cy + small.textSize * 0.36f, small)
+                c.drawText(t, right - h * 0.4f - small.measureText(t), cy + small.textSize * 0.36f, small)
             }
             Compact.CALL -> {
                 fill.color = 0xFF34C759.toInt(); fill.alpha = a
@@ -272,9 +286,23 @@ class IslandView(ctx: Context, private val actions: IslandActions) : View(ctx) {
                 drawPhone(c, cur.left + h * 0.55f, cy, h * 0.36f, Color.WHITE, a, -45f)
                 val pulse = 0.5f + 0.5f * sin(System.currentTimeMillis() / 300f)
                 fill.color = 0xFF34C759.toInt(); fill.alpha = (a * (0.5f + 0.5f * pulse)).toInt()
-                c.drawCircle(cur.right - h * 0.55f, cy, h * 0.14f, fill)
+                c.drawCircle(right - h * 0.55f, cy, h * 0.14f, fill)
                 postInvalidateDelayed(60)
             }
+        }
+        if (settings.clips && slot > 0f) {
+            val cx = cur.right - slot / 2f
+            fill.color = Color.WHITE; fill.alpha = (a * 0.22f).toInt()
+            c.drawCircle(cx, cy, h * 0.34f, fill)
+            if (Clips.playing) {
+                fill.color = Color.WHITE; fill.alpha = a
+                val bw = h * 0.08f; val bh = h * 0.22f
+                c.drawRoundRect(cx - bw * 1.6f, cy - bh, cx - bw * 0.4f, cy + bh, bw / 2, bw / 2, fill)
+                c.drawRoundRect(cx + bw * 0.4f, cy - bh, cx + bw * 1.6f, cy + bh, bw / 2, bw / 2, fill)
+            } else {
+                drawTriangle(c, cx + h * 0.04f, cy, h * 0.16f, Color.WHITE, a)
+            }
+            hits["clips"] = RectF(cur.right - slot, cur.top, cur.right, cur.bottom)
         }
     }
 
@@ -378,6 +406,61 @@ class IslandView(ctx: Context, private val actions: IslandActions) : View(ctx) {
         hits["open"] = RectF(cur)
     }
 
+    private fun drawClips(c: Canvas, a: Int) {
+        val pad = dp(16f)
+        val headerH = dp(44f)
+        title.alpha = a
+        c.drawText("Your clips", cur.left + pad, cur.top + dp(30f), title)
+        if (Clips.playing) {
+            val label = "Stop"
+            small.alpha = a; small.textSize = dp(13f); small.color = Color.WHITE
+            val tw = small.measureText(label)
+            val bx = cur.right - pad
+            val by = cur.top + headerH / 2
+            fill.color = 0x33FFFFFF; fill.alpha = (a * 0.35f).toInt()
+            tmp.set(bx - tw - dp(22f), by - dp(14f), bx, by + dp(14f))
+            c.drawRoundRect(tmp, dp(14f), dp(14f), fill)
+            c.drawText(label, bx - tw - dp(11f), by + dp(4.5f), small)
+            hits["stop"] = RectF(tmp).apply { inset(-dp(6f), -dp(6f)) }
+        }
+        val listTop = cur.top + headerH
+        val rowH = dp(44f)
+        if (clips.isEmpty()) {
+            body.alpha = (a * 0.9f).toInt()
+            c.drawText(ell("No saved clips yet. In the studio, make a voice and tap Save.", body, cur.width() - pad * 2),
+                cur.left + pad, listTop + dp(22f), body)
+            return
+        }
+        val vis = 5
+        val maxScroll = max(0f, clips.size * rowH - vis * rowH)
+        clipScroll = clipScroll.coerceIn(0f, maxScroll)
+        c.save()
+        tmp.set(cur.left, listTop, cur.right, cur.bottom)
+        c.clipRect(tmp)
+        clips.forEachIndexed { i, clip ->
+            val y = listTop + i * rowH - clipScroll
+            if (y + rowH < listTop || y > cur.bottom) return@forEachIndexed
+            val on = clip.name == Clips.playingName
+            if (on) {
+                fill.color = Color.WHITE; fill.alpha = (a * 0.16f).toInt()
+                c.drawRoundRect(cur.left + dp(8f), y + dp(2f), cur.right - dp(8f), y + rowH - dp(2f), dp(12f), dp(12f), fill)
+            }
+            body.alpha = a; body.color = Color.WHITE; body.textSize = dp(14f)
+            val tx = cur.left + pad
+            c.drawText(ell(clip.label, body, cur.width() - pad * 2 - dp(28f)), tx, y + dp(28f), body)
+            if (on) {
+                fill.color = Color.WHITE; fill.alpha = a
+                val sx = cur.right - pad - dp(8f); val sy = y + rowH / 2
+                c.drawRoundRect(sx - dp(7f), sy - dp(7f), sx - dp(2f), sy + dp(7f), dp(1.5f), dp(1.5f), fill)
+                c.drawRoundRect(sx + dp(2f), sy - dp(7f), sx + dp(7f), sy + dp(7f), dp(1.5f), dp(1.5f), fill)
+            } else {
+                drawTriangle(c, cur.right - pad - dp(6f), y + rowH / 2, dp(7f), Color.WHITE, a)
+            }
+            hits["clip:$i"] = RectF(cur.left, max(y, listTop), cur.right, min(y + rowH, cur.bottom))
+        }
+        c.restore()
+    }
+
     // ---------- little drawing helpers ----------
     private fun drawWave(c: Canvas, cx: Float, cy: Float, w: Float, h: Float, a: Int) {
         val playing = media?.playing == true
@@ -476,8 +559,9 @@ class IslandView(ctx: Context, private val actions: IslandActions) : View(ctx) {
     } catch (t: Throwable) { pkg }
 
     // ---------- touch ----------
-    private var downX = 0f; private var downY = 0f
+    private var downX = 0f; private var downY = 0f; private var lastY = 0f
     private var longFired = false; private var swiped = false; private var tracking = false
+    private var listDragging = false
     private val longPress = Runnable {
         if (tracking && !swiped) {
             longFired = true
@@ -498,19 +582,31 @@ class IslandView(ctx: Context, private val actions: IslandActions) : View(ctx) {
                     tracking = false
                     return mode != Mode.COMPACT
                 }
-                downX = x; downY = y; longFired = false; swiped = false; tracking = true
+                downX = x; downY = y; lastY = y; longFired = false; swiped = false; tracking = true; listDragging = false
                 postDelayed(longPress, 420)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
                 if (!tracking) return true
                 if (abs(x - downX) > dp(10f) || abs(y - downY) > dp(10f)) removeCallbacks(longPress)
-                if (!swiped && downY - y > dp(22f)) { swiped = true; actions.onSwipeUp(mode) }
+                if (mode == Mode.CLIPS && y > cur.top + dp(44f)) {
+                    val dy = lastY - y
+                    lastY = y
+                    if (abs(y - downY) > dp(8f)) listDragging = true
+                    if (listDragging) {
+                        val rowH = dp(44f)
+                        val maxScroll = max(0f, clips.size * rowH - 5 * rowH)
+                        clipScroll = (clipScroll + dy).coerceIn(0f, maxScroll)
+                        invalidate()
+                        return true
+                    }
+                }
+                if (!swiped && !listDragging && downY - y > dp(22f)) { swiped = true; actions.onSwipeUp(mode) }
                 return true
             }
             MotionEvent.ACTION_UP -> {
                 removeCallbacks(longPress)
-                if (tracking && !longFired && !swiped && abs(y - downY) < dp(14f)) {
+                if (tracking && !longFired && !swiped && !listDragging && abs(y - downY) < dp(14f)) {
                     val hit = hits.entries.firstOrNull { it.key != "open" && it.value.contains(x, y) }?.key
                         ?: hits["open"]?.takeIf { it.contains(x, y) }?.let { "open" }
                     actions.onTap(mode, hit)

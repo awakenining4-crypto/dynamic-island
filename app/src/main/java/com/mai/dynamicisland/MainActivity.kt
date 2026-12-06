@@ -152,6 +152,7 @@ class SettingsScreen(private val ctx: Context, private val rebuild: () -> Unit) 
             switchRow(c, "Waveform", "Little dancing bars while music plays", Prefs.F_WAVE, true)
             switchRow(c, "Charging", "Shows battery % when you plug in", Prefs.F_CHARGE, true)
             switchRow(c, "Calls", "Caller name with answer and decline", Prefs.F_CALL, true)
+            switchRow(c, "Play button", "On the island, so you can play a saved voice over other apps, like on a speaker call", Prefs.F_CLIPS, true)
             slider(c, "Notification stays for", Prefs.DURATION, 4, 2, 10, "s")
         }
 

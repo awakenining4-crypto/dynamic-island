@@ -19,6 +19,7 @@ class IslandSettings(p: SharedPreferences) {
     val charge = p.getBoolean(Prefs.F_CHARGE, true)
     val call = p.getBoolean(Prefs.F_CALL, true)
     val wave = p.getBoolean(Prefs.F_WAVE, true)
+    val clips = p.getBoolean(Prefs.F_CLIPS, true)
     val duration = p.getInt(Prefs.DURATION, 4)
 }
 
@@ -36,6 +37,7 @@ object Prefs {
     const val F_CHARGE = "f_charge"
     const val F_CALL = "f_call"
     const val F_WAVE = "f_wave"
+    const val F_CLIPS = "f_clips"
     const val DURATION = "duration"
 
     fun sp(c: Context): SharedPreferences = c.applicationContext.getSharedPreferences(NAME, Context.MODE_PRIVATE)

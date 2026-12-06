@@ -264,11 +264,23 @@ object Island : IslandActions {
         } catch (t: Throwable) { Log.w(TAG, "battery", t) }
     }
 
+    private fun openClips() {
+        val ctx = host ?: return
+        val v = view ?: return
+        main.removeCallbacks(autoCollapse)
+        unhide()
+        Thread {
+            val list = try { Clips.list(ctx) } catch (t: Throwable) { Log.w(TAG, "list clips", t); emptyList() }
+            main.post { view?.let { it.clips = list; it.clipScroll = 0f; it.expand(Mode.CLIPS) } }
+        }.start()
+    }
+
     // ---------------- gestures ----------------
     override fun onTap(mode: Mode, hit: String?) {
         val v = view ?: return
         when (mode) {
             Mode.COMPACT -> when {
+                hit == "clips" -> openClips()
                 v.compact == Compact.MEDIA -> { v.expand(Mode.MEDIA); schedule(6000) }
                 v.compact == Compact.CALL -> { send(call?.intent); }
                 v.compact == Compact.CHARGE -> { v.expand(Mode.CHARGE); schedule(2600) }
@@ -291,6 +303,16 @@ object Island : IslandActions {
                 "answer" -> send(call?.answer ?: call?.intent)
                 "decline" -> send(call?.decline)
                 else -> send(call?.intent)
+            }
+            Mode.CLIPS -> when {
+                hit == "stop" -> { Clips.stop(); v.invalidate() }
+                hit?.startsWith("clip:") == true -> {
+                    val i = hit.removePrefix("clip:").toIntOrNull() ?: return
+                    val clip = v.clips.getOrNull(i) ?: return
+                    try { Clips.play(host ?: return, clip) { main.post { view?.invalidate() } } }
+                    catch (t: Throwable) { Log.w(TAG, "clip play", t) }
+                    v.invalidate()
+                }
             }
         }
     }

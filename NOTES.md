@@ -15,3 +15,8 @@ Native Kotlin, no libraries, minSdk 23, targetSdk 36. Default pill color hot pin
 - REQUEST_INSTALL_PACKAGES + unknown-apps settings on Android 8+; content:// URI (no file://) for Android 7.
 - Settings: Auto update switch (default on) and Check for updates. Auto check on app start and once a day.
 - Test: ./gradlew :app:testDebugUnitTest --tests '*UpdaterTest*'
+
+## 1.3.0 Play clips on the island
+- Play button on the compact island (Prefs.F_CLIPS, default on). Opens Mode.CLIPS, a compact list of saved studio clips (filesDir/saved_clips + Music/Dynamic Island + MediaStore).
+- Clips.play routes to the loudspeaker at full volume; during MODE_IN_CALL / MODE_IN_COMMUNICATION uses STREAM_VOICE_CALL + USAGE_VOICE_COMMUNICATION and setSpeakerphoneOn (restored after). Music stream is often muted during calls.
+- Stop button in the list. MODIFY_AUDIO_SETTINGS for speaker routing.

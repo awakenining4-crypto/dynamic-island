@@ -2,7 +2,9 @@
 
 A pink Dynamic Island for any Android phone (Android 6+).
 
-[Download the APK (v1.2.0)](https://github.com/awakenining4-crypto/dynamic-island/releases/latest/download/DynamicIsland-1.2.0.apk)
+[Download the APK (v1.3.0)](https://github.com/awakenining4-crypto/dynamic-island/releases/latest/download/DynamicIsland-1.3.0.apk)
+
+New in 1.3.0: a play button on the island opens your saved voice clips (from Music/Dynamic Island) so you can play one over other apps, like on a speaker call. Android cannot send sound straight into a call, so use speakerphone and the other person hears it through your mic.
 
 The app can check for updates itself (Auto update is on by default, or use **Check for updates** in settings). When a new version is downloaded, you'll see **Update ready — Install**.
 

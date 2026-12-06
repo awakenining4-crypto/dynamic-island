@@ -358,6 +358,7 @@ class StudioActivity : Activity() {
                 val dst = File(dir, f.name); f.copyTo(dst, overwrite = true)
                 MediaScannerConnection.scanFile(this, arrayOf(dst.path), null, null)
             }
+            if (!video) Clips.keepLocalCopy(this, f)
             return where
         } catch (e: Exception) { runOnUiThread { toast("Couldn't save. Use Share instead.") }; return null }
     }
