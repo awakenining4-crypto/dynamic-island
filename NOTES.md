@@ -3,3 +3,9 @@ Build: JAVA_HOME=/home/box/sdk/jdk21 ./gradlew assembleRelease  -> app/build/out
 Copy to /workspace/DynamicIsland-1.0.0.apk. Signing key + passwords: /workspace/dynamic-island-keys (keep it; needed for updates).
 Screenshots (JVM layoutlib via Paparazzi, no KVM on box): ./gradlew recordPaparazziDebug -> app/src/test/snapshots/images
 Native Kotlin, no libraries, minSdk 23, targetSdk 36. Default pill color hot pink #FF2D8A with gradient.
+
+## 1.1.0 Voice & Video Studio
+- StudioActivity: clone voice (Media.extractAudio -> m4a copy or 24k wav), TTS (Voice.speak), voice change (Voice.convert), background (VideoJob, ML Kit selfie segmentation, max side 640, <=25 fps).
+- Backends (free HF Spaces, Gradio /gradio_api/call API, Gradio.kt): TTS resembleai-chatterbox (ZeroGPU, anon quota per IP) -> olavaud-chatterbox-unlimited (CPU) -> quinoad-voice-clone-multilingual (XTTS, CPU). VC: angelarose210-chatterbox-vc (CPU).
+- Optional HF token in the Studio for more ZeroGPU quota. Amazon Root CA1 bundled for Android 7 (network_security_config).
+- Live backend test: LIVE=1 ./gradlew :app:testDebugUnitTest --tests '*BackendLiveTest*' (needs /tmp/srcM.wav). Box tests in /workspace/voice-test.

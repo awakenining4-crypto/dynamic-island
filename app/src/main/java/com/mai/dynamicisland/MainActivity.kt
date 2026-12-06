@@ -158,9 +158,14 @@ class SettingsScreen(private val ctx: Context, private val rebuild: () -> Unit) 
             c.addView(row)
         }
 
+        card("Voice & video studio") { c ->
+            c.addView(TextView(ctx).apply { text = "Clone a voice, make it read your script, change a video's voice or background."; textSize = 13f; setTextColor(MUTED); setPadding(0, 0, 0, dp(4)) })
+            c.addView(pillButton("Open studio") { open(Intent(ctx, StudioActivity::class.java)) })
+        }
+
         root.addView(pillButton("Reset to defaults", outline = true) { sp().edit().clear().apply(); rebuild() })
         root.addView(TextView(ctx).apply {
-            text = "Version 1.0.0 • Works on Android 6 and newer"; gravity = Gravity.CENTER; textSize = 12f; setTextColor(MUTED); setPadding(0, dp(16), 0, 0)
+            text = "Version 1.1.0 • Works on Android 6 and newer"; gravity = Gravity.CENTER; textSize = 12f; setTextColor(MUTED); setPadding(0, dp(16), 0, 0)
         })
     }
 

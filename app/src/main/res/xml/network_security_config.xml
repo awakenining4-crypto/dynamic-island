@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Old Android 7 phones may miss the Amazon root used by huggingface/hf.space, so trust it explicitly. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/amazon_root_ca1" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
