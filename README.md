@@ -2,7 +2,9 @@
 
 A pink Dynamic Island for any Android phone (Android 6+).
 
-[Download the APK (v1.1.0)](https://github.com/awakenining4-crypto/dynamic-island/releases/latest/download/DynamicIsland-1.1.0.apk)
+[Download the APK (v1.2.0)](https://github.com/awakenining4-crypto/dynamic-island/releases/latest/download/DynamicIsland-1.2.0.apk)
+
+The app can check for updates itself (Auto update is on by default, or use **Check for updates** in settings). When a new version is downloaded, you'll see **Update ready — Install**.
 
 New in 1.1.0: **Voice & Video Studio** (open it from the app's main screen)
 - Clone a voice from any video or audio clip, type a script, and hear it in that voice (play, save, share).

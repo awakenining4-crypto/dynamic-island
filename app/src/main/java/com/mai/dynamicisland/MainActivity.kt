@@ -34,11 +34,17 @@ class MainActivity : Activity() {
         setContentView(sc.view)
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+    }
+
     override fun onResume() {
         super.onResume()
         Island.statusListener = { runOnUiThread { screen?.updateStatus() } }
         IslandNotificationService.instance?.let { Island.tryOverlayHost(it) }
         screen?.updateStatus()
+        Updater.onResume(this) { screen?.setUpdateStatus(it) }
     }
 
     override fun onPause() { super.onPause(); Island.statusListener = null }
@@ -163,10 +169,29 @@ class SettingsScreen(private val ctx: Context, private val rebuild: () -> Unit) 
             c.addView(pillButton("Open studio") { open(Intent(ctx, StudioActivity::class.java)) })
         }
 
+        card("Updates") { c ->
+            switchRow(c, "Auto update", "Check once a day and when you open the app, then download new versions for you", Updater.AUTO, true)
+            c.addView(pillButton("Check for updates", outline = true) {
+                Thread {
+                    try { Updater.check(ctx, force = true, status = { s -> (ctx as? Activity)?.runOnUiThread { setUpdateStatus(s) } }) }
+                    catch (e: Exception) { (ctx as? Activity)?.runOnUiThread { setUpdateStatus(e.message ?: "Couldn't check for updates") } }
+                }.start()
+            })
+            updateLine = TextView(ctx).apply { textSize = 13f; setTextColor(MUTED); setPadding(0, dp(8), 0, 0) }
+            c.addView(updateLine)
+        }
+
         root.addView(pillButton("Reset to defaults", outline = true) { sp().edit().clear().apply(); rebuild() })
+        val ver = try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName } catch (_: Exception) { "1.2.0" }
         root.addView(TextView(ctx).apply {
-            text = "Version 1.1.0 • Works on Android 6 and newer"; gravity = Gravity.CENTER; textSize = 12f; setTextColor(MUTED); setPadding(0, dp(16), 0, 0)
+            text = "Version $ver • Works on Android 6 and newer"; gravity = Gravity.CENTER; textSize = 12f; setTextColor(MUTED); setPadding(0, dp(16), 0, 0)
         })
+    }
+
+    private lateinit var updateLine: TextView
+    fun setUpdateStatus(s: String) {
+        if (!::updateLine.isInitialized) return
+        updateLine.text = s
     }
 
     private fun demo(f: () -> Unit) {

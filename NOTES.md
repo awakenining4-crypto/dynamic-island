@@ -9,3 +9,9 @@ Native Kotlin, no libraries, minSdk 23, targetSdk 36. Default pill color hot pin
 - Backends (free HF Spaces, Gradio /gradio_api/call API, Gradio.kt): TTS resembleai-chatterbox (ZeroGPU, anon quota per IP) -> olavaud-chatterbox-unlimited (CPU) -> quinoad-voice-clone-multilingual (XTTS, CPU). VC: angelarose210-chatterbox-vc (CPU).
 - Optional HF token in the Studio for more ZeroGPU quota. Amazon Root CA1 bundled for Android 7 (network_security_config).
 - Live backend test: LIVE=1 ./gradlew :app:testDebugUnitTest --tests '*BackendLiveTest*' (needs /tmp/srcM.wav). Box tests in /workspace/voice-test.
+
+## 1.2.0 In-app updater
+- Updater.kt + UpdateJobService (JobScheduler, daily, persisted; no WorkManager). Checks GitHub Releases latest API, compares tag to versionName, downloads the APK with Range resume and retries, verifies ZIP magic + package name/version/signature, then shows "Update ready — Install" (dialog + notification) and opens the system installer via FilesProvider.
+- REQUEST_INSTALL_PACKAGES + unknown-apps settings on Android 8+; content:// URI (no file://) for Android 7.
+- Settings: Auto update switch (default on) and Check for updates. Auto check on app start and once a day.
+- Test: ./gradlew :app:testDebugUnitTest --tests '*UpdaterTest*'

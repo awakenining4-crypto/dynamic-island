@@ -14,12 +14,22 @@ import java.io.File
 class FilesProvider : ContentProvider() {
     companion object {
         fun dir(ctx: Context) = File(ctx.cacheDir, "out").apply { mkdirs() }
+        fun updatesDir(ctx: Context) = File(ctx.cacheDir, "updates").apply { mkdirs() }
         fun uri(ctx: Context, f: File): Uri = Uri.parse("content://${ctx.packageName}.files/${Uri.encode(f.name)}")
-        fun mime(name: String) = when (name.substringAfterLast('.').lowercase()) { "mp4" -> "video/mp4"; "wav" -> "audio/wav"; "m4a" -> "audio/mp4"; else -> "application/octet-stream" }
+        fun mime(name: String) = when (name.substringAfterLast('.').lowercase()) {
+            "mp4" -> "video/mp4"; "wav" -> "audio/wav"; "m4a" -> "audio/mp4"
+            "apk" -> "application/vnd.android.package-archive"
+            else -> "application/octet-stream"
+        }
     }
     private fun file(uri: Uri): File {
-        val f = File(dir(context!!), uri.lastPathSegment ?: "")
-        if (f.parentFile?.canonicalPath != dir(context!!).canonicalPath) throw SecurityException()
+        val name = uri.lastPathSegment ?: throw SecurityException()
+        if (name != File(name).name) throw SecurityException()
+        val ctx = context!!
+        val roots = listOf(dir(ctx).canonicalPath, updatesDir(ctx).canonicalPath)
+        val candidates = roots.map { File(it, name) }
+        val f = candidates.firstOrNull { it.exists() } ?: candidates.first()
+        if (f.parentFile?.canonicalPath !in roots) throw SecurityException()
         return f
     }
     override fun onCreate() = true
