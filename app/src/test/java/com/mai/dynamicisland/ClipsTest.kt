@@ -19,5 +19,8 @@ class ClipsTest {
         val label = Clips.label("voice_1733480000000.wav")
         assertFalse(label.startsWith("voice_"))
         assertTrue(label.contains(","))
+        assertEquals("Oh wow, I can't believe it actually work…",
+            Clips.label("voice_1.wav", "Oh wow, I can't believe it actually worked! Honestly this is the best day."))
+        assertEquals("Hello Mai", Clips.label("voice_1.wav", "  Hello   Mai  "))
     }
 }

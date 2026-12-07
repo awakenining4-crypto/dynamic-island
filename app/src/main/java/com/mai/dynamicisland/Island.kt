@@ -59,7 +59,10 @@ object Island : IslandActions {
     // ---------------- hosting ----------------
     fun attach(ctx: Context, prio: Int) = main.post {
         try {
-            if (host != null && hostPrio >= prio) return@post
+            if (host != null && hostPrio >= prio) {
+                if (view == null && (settings ?: Prefs.load(ctx)).enabled) addWindow()
+                return@post
+            }
             if (host != null) removeWindow()
             host = ctx; hostPrio = prio
             wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -107,7 +110,10 @@ object Island : IslandActions {
     private fun addWindow() {
         val ctx = host ?: return
         val w = wm ?: return
-        if (view != null) return
+        if (view != null) {
+            if (view!!.isAttachedToWindow) { view!!.refresh(false); return }
+            dropView(view!!); view = null; lp = null
+        }
         try {
             val v = IslandView(ctx, this)
             v.settings = settings ?: Prefs.load(ctx)
@@ -115,11 +121,7 @@ object Island : IslandActions {
             v.media = media; v.battery = battery; v.charging = charging; v.notifCall = call?.takeIf { !it.incoming }
             val p = WindowManager.LayoutParams(
                 10, 10, windowType(),
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                compactFlags(),
                 PixelFormat.TRANSLUCENT
             )
             p.gravity = Gravity.TOP or Gravity.LEFT
@@ -138,11 +140,42 @@ object Island : IslandActions {
         }
     }
 
+    private fun dropView(v: android.view.View) {
+        val w = wm ?: return
+        if (!v.isAttachedToWindow) return
+        try { w.removeViewImmediate(v) } catch (t: Throwable) {
+            try { w.removeView(v) } catch (t2: Throwable) { Log.w(TAG, "remove failed", t2) }
+        }
+    }
+
+    /** Never lose a still-attached window: that would let us add a second pill on top of the first. */
     private fun removeWindow() {
         val v = view ?: return
-        try { wm?.removeViewImmediate(v) } catch (t: Throwable) { Log.w(TAG, "remove failed", t) }
-        view = null; lp = null
+        dropView(v)
         main.removeCallbacks(autoCollapse)
+        if (v.isAttachedToWindow) { Log.w(TAG, "window still attached; keeping the same pill"); return }
+        view = null; lp = null
+    }
+
+    private fun compactFlags(): Int =
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+
+    /** Expanded panels can take the Back key; compact never steals keys or blocks the rest of the screen. */
+    private fun setPanelOpen(open: Boolean) {
+        val v = view ?: return; val p = lp ?: return
+        var flags = compactFlags()
+        if (open) flags = flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+        if (v.hiddenByUser) flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        p.flags = flags
+        v.isFocusable = open
+        v.isFocusableInTouchMode = open
+        try { wm?.updateViewLayout(v, p) } catch (_: Throwable) {}
+        if (open) v.requestFocus()
     }
 
     @Suppress("DEPRECATION")
@@ -155,12 +188,20 @@ object Island : IslandActions {
     override fun onBoundsNeeded(r: RectF) {
         val v = view ?: return
         val p = lp ?: return
-        val x = r.left.toInt(); val y = r.top.toInt()
-        val w = maxOf(1, Math.ceil(r.width().toDouble()).toInt()); val h = maxOf(1, Math.ceil(r.height().toDouble()).toInt())
+        val sw = screenWidth(); val sh = screenHeight()
+        val x = r.left.toInt().coerceIn(0, maxOf(0, sw - 1))
+        val y = r.top.toInt().coerceIn(-sh / 4, sh - 8)
+        val w = maxOf(1, Math.ceil(r.width().toDouble()).toInt()).coerceAtMost(sw)
+        val h = maxOf(1, Math.ceil(r.height().toDouble()).toInt()).coerceAtMost((sh * 0.7f).toInt().coerceAtLeast(80))
         if (p.x == x && p.y == y && p.width == w && p.height == h) return
         p.x = x; p.y = y; p.width = w; p.height = h
         try { wm?.updateViewLayout(v, p) } catch (t: Throwable) { Log.w(TAG, "update failed", t) }
     }
+
+    @Suppress("DEPRECATION")
+    private fun screenHeight(): Int = try {
+        val dm = DisplayMetrics(); wm!!.defaultDisplay.getRealMetrics(dm); dm.heightPixels
+    } catch (t: Throwable) { host?.resources?.displayMetrics?.heightPixels ?: 1920 }
 
     private fun setTouchable(on: Boolean) {
         val v = view ?: return; val p = lp ?: return
@@ -172,7 +213,7 @@ object Island : IslandActions {
     private fun unhide() { view?.let { if (it.hiddenByUser) { it.setHidden(false); setTouchable(true) } } }
 
     // ---------------- events ----------------
-    private val autoCollapse = Runnable { view?.collapse() }
+    private val autoCollapse = Runnable { closePanel() }
 
     private fun schedule(ms: Long) { main.removeCallbacks(autoCollapse); main.postDelayed(autoCollapse, ms) }
 
@@ -183,10 +224,10 @@ object Island : IslandActions {
         if (!s.notif) return@post
         unhide()
         if (v.mode == Mode.NOTIF || v.mode == Mode.CALL || v.mode == Mode.CHARGE) {
-            if (v.mode == Mode.NOTIF && v.notif?.key == n.key) { v.expand(Mode.NOTIF, n); schedule(s.duration * 1000L); return@post }
+            if (v.mode == Mode.NOTIF && v.notif?.key == n.key) { v.expand(Mode.NOTIF, n); setPanelOpen(true); schedule(s.duration * 1000L); return@post }
             queue.removeAll { it.key == n.key }; queue.addLast(n); while (queue.size > 5) queue.removeFirst(); return@post
         }
-        v.expand(Mode.NOTIF, n)
+        v.expand(Mode.NOTIF, n); setPanelOpen(true)
         schedule(s.duration * 1000L)
     }
 
@@ -198,7 +239,7 @@ object Island : IslandActions {
         unhide()
         if (n.incoming) {
             v.notifCall = null
-            v.expand(Mode.CALL, n)
+            v.expand(Mode.CALL, n); setPanelOpen(false)
             main.removeCallbacks(autoCollapse)
         } else {
             v.notifCall = n
@@ -244,7 +285,7 @@ object Island : IslandActions {
                     view?.let { v ->
                         v.battery = battery; v.charging = charging
                         if (started && settings?.charge == true && v.mode == Mode.COMPACT && batteryRegisteredFor > 1500) {
-                            unhide(); v.expand(Mode.CHARGE); schedule(2600)
+                            unhide(); v.expand(Mode.CHARGE); setPanelOpen(true); schedule(2600)
                         } else v.refresh()
                         v.invalidate()
                     }
@@ -267,12 +308,38 @@ object Island : IslandActions {
     private fun openClips() {
         val ctx = host ?: return
         val v = view ?: return
-        main.removeCallbacks(autoCollapse)
+        if (v.mode == Mode.CLIPS) { closePanel(); return }
         unhide()
         Thread {
             val list = try { Clips.list(ctx) } catch (t: Throwable) { Log.w(TAG, "list clips", t); emptyList() }
-            main.post { view?.let { it.clips = list; it.clipScroll = 0f; it.expand(Mode.CLIPS) } }
+            main.post {
+                view?.let {
+                    it.clips = list; it.clipScroll = 0f; it.expand(Mode.CLIPS)
+                    setPanelOpen(true)
+                    pokeIdle()
+                }
+            }
         }.start()
+    }
+
+    override fun onClosePanel() { closePanel() }
+    override fun onPanelUsed() { pokeIdle() }
+
+    fun closePanel() {
+        main.removeCallbacks(autoCollapse)
+        val v = view ?: return
+        setPanelOpen(false)
+        v.collapse()
+    }
+
+    fun onLowMemory() = main.post {
+        Clips.stop()
+        closePanel()
+    }
+
+    private fun pokeIdle() {
+        main.removeCallbacks(autoCollapse)
+        if (view?.mode == Mode.CLIPS && !Clips.playing) schedule(10_000)
     }
 
     // ---------------- gestures ----------------
@@ -281,10 +348,10 @@ object Island : IslandActions {
         when (mode) {
             Mode.COMPACT -> when {
                 hit == "clips" -> openClips()
-                v.compact == Compact.MEDIA -> { v.expand(Mode.MEDIA); schedule(6000) }
+                v.compact == Compact.MEDIA -> { v.expand(Mode.MEDIA); setPanelOpen(true); schedule(6000) }
                 v.compact == Compact.CALL -> { send(call?.intent); }
-                v.compact == Compact.CHARGE -> { v.expand(Mode.CHARGE); schedule(2600) }
-                media != null && settings?.media == true -> { v.expand(Mode.MEDIA); schedule(6000) }
+                v.compact == Compact.CHARGE -> { v.expand(Mode.CHARGE); setPanelOpen(true); schedule(2600) }
+                media != null && settings?.media == true -> { v.expand(Mode.MEDIA); setPanelOpen(true); schedule(6000) }
                 else -> v.bounce()
             }
             Mode.NOTIF -> { send(v.notif?.intent); v.collapse() }
@@ -305,14 +372,23 @@ object Island : IslandActions {
                 else -> send(call?.intent)
             }
             Mode.CLIPS -> when {
-                hit == "stop" -> { Clips.stop(); v.invalidate() }
+                hit == "close" -> closePanel()
+                hit == "stop" -> { Clips.stop(); pokeIdle(); v.invalidate() }
                 hit?.startsWith("clip:") == true -> {
                     val i = hit.removePrefix("clip:").toIntOrNull() ?: return
                     val clip = v.clips.getOrNull(i) ?: return
-                    try { Clips.play(host ?: return, clip) { main.post { view?.invalidate() } } }
-                    catch (t: Throwable) { Log.w(TAG, "clip play", t) }
+                    main.removeCallbacks(autoCollapse)
+                    try {
+                        Clips.play(host ?: return, clip) {
+                            main.post {
+                                view?.invalidate()
+                                if (view?.mode == Mode.CLIPS) closePanel()
+                            }
+                        }
+                    } catch (t: Throwable) { Log.w(TAG, "clip play", t); pokeIdle() }
                     v.invalidate()
                 }
+                else -> pokeIdle()
             }
         }
     }
@@ -320,8 +396,8 @@ object Island : IslandActions {
     override fun onLongPress(mode: Mode) {
         val v = view ?: return
         if (mode != Mode.COMPACT) return
-        if (media != null && settings?.media != false) { v.expand(Mode.MEDIA); schedule(7000) }
-        else { v.expand(Mode.CHARGE); schedule(2600) }
+        if (media != null && settings?.media != false) { v.expand(Mode.MEDIA); setPanelOpen(true); schedule(7000) }
+        else { v.expand(Mode.CHARGE); setPanelOpen(true); schedule(2600) }
     }
 
     override fun onSwipeUp(mode: Mode) {
@@ -330,15 +406,15 @@ object Island : IslandActions {
         if (mode == Mode.COMPACT) {
             // hide until something new happens
             v.setHidden(true); setTouchable(false)
-        } else v.collapse()
+        } else closePanel()
     }
 
     override fun onCollapsed() {
         val v = view ?: return
-        if (call?.incoming == true) { main.postDelayed({ call?.let { if (it.incoming && view?.mode == Mode.COMPACT) view?.expand(Mode.CALL, it) } }, 200); return }
+        if (call?.incoming == true) { main.postDelayed({ call?.let { if (it.incoming && view?.mode == Mode.COMPACT) { view?.expand(Mode.CALL, it); setPanelOpen(false) } } }, 200); return }
         val next = queue.removeFirstOrNull() ?: return
         main.postDelayed({
-            if (view?.mode == Mode.COMPACT) { view?.expand(Mode.NOTIF, next); schedule((settings?.duration ?: 4) * 1000L) }
+            if (view?.mode == Mode.COMPACT) { view?.expand(Mode.NOTIF, next); setPanelOpen(true); schedule((settings?.duration ?: 4) * 1000L) }
         }, 220)
     }
 
@@ -361,11 +437,11 @@ object Island : IslandActions {
     fun demoMedia() = main.post {
         val m = MediaInfo("Pink Pony Club", "Chappell Roan", demoArt(), true, "demo", fake = true)
         media = m
-        view?.let { it.media = m; unhide(); it.refresh(); it.expand(Mode.MEDIA); schedule(6000) }
+        view?.let { it.media = m; unhide(); it.refresh(); it.expand(Mode.MEDIA); setPanelOpen(true); schedule(6000) }
         main.postDelayed({ if (media?.fake == true) { media = realMedia; view?.media = realMedia; view?.refresh() } }, 15000)
     }
 
-    fun demoCharge() = main.post { view?.let { unhide(); it.expand(Mode.CHARGE); schedule(2600) } }
+    fun demoCharge() = main.post { view?.let { unhide(); it.expand(Mode.CHARGE); setPanelOpen(true); schedule(2600) } }
 
     private fun demoAvatar(): Bitmap {
         val b = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)

@@ -1,6 +1,7 @@
 package com.mai.dynamicisland
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -45,9 +46,44 @@ class MainActivity : Activity() {
         IslandNotificationService.instance?.let { Island.tryOverlayHost(it) }
         screen?.updateStatus()
         Updater.onResume(this) { screen?.setUpdateStatus(it) }
+        maybeTipPopups()
+    }
+
+    private fun maybeTipPopups() {
+        val sp = Prefs.sp(this)
+        if (sp.getBoolean(Prefs.TIP_POPUPS, false)) return
+        if (!Island.isShowing) return
+        sp.edit().putBoolean(Prefs.TIP_POPUPS, true).apply()
+        AlertDialog.Builder(this)
+            .setTitle("Hide the phone's own pop-ups")
+            .setMessage("Your phone may still show its own banner above the island. Open settings and turn off pop-ups or Brief pop-up style. This doesn't turn off notifications, only the floating banner.")
+            .setPositiveButton("Open settings") { _, _ -> openHeadsUpSettings(this) }
+            .setNegativeButton("Later", null)
+            .show()
     }
 
     override fun onPause() { super.onPause(); Island.statusListener = null }
+}
+
+
+/** Opens Samsung brief-pop-up settings if present, otherwise the system notification settings. */
+fun openHeadsUpSettings(ctx: Context) {
+    val tries = mutableListOf(
+        Intent("com.samsung.settings.BRIEF_POPUP_STYLE_SETTINGS"),
+        Intent().setClassName("com.android.settings", "com.samsung.android.settings.notification.BriefPopupStyleSettings"),
+        Intent("com.samsung.settings.NOTIFICATION_SETTINGS"),
+        Intent("android.settings.NOTIFICATION_SETTINGS"),
+        Intent("android.settings.ALL_APPS_NOTIFICATION_SETTINGS"),
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName),
+        Intent(Settings.ACTION_SETTINGS),
+    )
+    for (i in tries) {
+        try {
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (i.resolveActivity(ctx.packageManager) != null) { ctx.startActivity(i); return }
+        } catch (_: Exception) {}
+    }
+    try { ctx.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
 }
 
 class SettingsScreen(private val ctx: Context, private val rebuild: () -> Unit) {
@@ -111,6 +147,11 @@ class SettingsScreen(private val ctx: Context, private val rebuild: () -> Unit) 
                     open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")))
                 })
             }
+            c.addView(TextView(ctx).apply {
+                text = "The phone may still show its own banner above the island. Open settings and turn off pop-ups or Brief pop-up style."
+                textSize = 13f; setTextColor(MUTED); setPadding(0, dp(8), 0, dp(4))
+            })
+            c.addView(pillButton("Hide the phone's own pop-ups", outline = true) { openHeadsUpSettings(ctx) })
         }
 
         card("Island") { c ->

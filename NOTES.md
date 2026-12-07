@@ -20,3 +20,9 @@ Native Kotlin, no libraries, minSdk 23, targetSdk 36. Default pill color hot pin
 - Play button on the compact island (Prefs.F_CLIPS, default on). Opens Mode.CLIPS, a compact list of saved studio clips (filesDir/saved_clips + Music/Dynamic Island + MediaStore).
 - Clips.play routes to the loudspeaker at full volume; during MODE_IN_CALL / MODE_IN_COMMUNICATION uses STREAM_VOICE_CALL + USAGE_VOICE_COMMUNICATION and setSpeakerphoneOn (restored after). Music stream is often muted during calls.
 - Stop button in the list. MODIFY_AUDIO_SETTINGS for speaker routing.
+
+## 1.3.1 Bugfix
+- Clips panel: X close, toggle play button, FLAG_WATCH_OUTSIDE_TOUCH + ACTION_OUTSIDE, Back (focusable only while open), auto-close after clip ends or 10s idle. collapse() always resizes the window. Caps overlay size. Never drop a still-attached window (prevents a second pill).
+- Settings row + one-time tip to hide the phone's own heads-up / Brief pop-up style (does not cancel other apps' notifications).
+- Studio speak/video: Cancel button; Voice/VideoJob/Updater respect cancel. Clip rows show first words of the script (sidecar .txt).
+- Low-memory: App + services collapse the panel and stop clip playback.

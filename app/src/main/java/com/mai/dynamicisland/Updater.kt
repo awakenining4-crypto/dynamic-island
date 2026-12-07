@@ -32,6 +32,7 @@ object Updater {
     const val EXTRA_INSTALL = "install_update"
     const val AUTO = "auto_update"
     const val JOB_ID = 71
+    @Volatile var cancelled = false
     @Volatile private var prompted = false
     @Volatile private var waitingPerm = false
     private const val PREF_READY_VER = "update_ready_ver"
@@ -86,6 +87,7 @@ object Updater {
         var last: Exception? = null
         repeat(12) { attempt ->
             try {
+                if (cancelled) throw Exception("Cancelled")
                 val have = if (dest.exists()) dest.length() else 0L
                 if (expected > 0 && have >= expected && looksLikeApk(dest)) { onProgress(have, expected); return }
                 val finalUrl = resolve(url)
@@ -108,6 +110,7 @@ object Updater {
                         val buf = ByteArray(64 * 1024)
                         var n: Int
                         while (inp.read(buf).also { n = it } >= 0) {
+                            if (cancelled) throw Exception("Cancelled")
                             out.write(buf, 0, n)
                             onProgress(dest.length(), expected)
                         }
@@ -174,6 +177,7 @@ object Updater {
      *              false for the quiet automatic check.
      */
     fun check(ctx: Context, force: Boolean, status: (String) -> Unit) {
+        cancelled = false
         status("Checking for updates…")
         val rel = fetchRelease()
         val current = installedVersion(ctx)

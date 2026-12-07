@@ -28,6 +28,8 @@ interface IslandActions {
     fun onLongPress(mode: Mode)
     fun onSwipeUp(mode: Mode)
     fun onCollapsed()
+    fun onClosePanel()
+    fun onPanelUsed()
     /** Window must cover [r] (screen coordinates). */
     fun onBoundsNeeded(r: RectF)
 }
@@ -162,10 +164,16 @@ class IslandView(ctx: Context, private val actions: IslandActions) : View(ctx) {
     }
 
     fun collapse() {
-        if (mode == Mode.COMPACT) return
-        mode = Mode.COMPACT
         compact = computeCompact()
         compactRect(compact, tmp)
+        if (mode == Mode.COMPACT) {
+            snap(tmp, tmp.height() / 2f)
+            shownCompact = compact
+            actions.onBoundsNeeded(RectF(cur).apply { inset(-dp(2f), -dp(2f)) })
+            invalidate()
+            return
+        }
+        mode = Mode.COMPACT
         animateTo(tmp, tmp.height() / 2f, expand = false)
     }
 
@@ -411,12 +419,22 @@ class IslandView(ctx: Context, private val actions: IslandActions) : View(ctx) {
         val headerH = dp(44f)
         title.alpha = a
         c.drawText("Your clips", cur.left + pad, cur.top + dp(30f), title)
+        val by = cur.top + headerH / 2
+        // Close (X) — always visible, far right
+        val xR = dp(13f)
+        val xCx = cur.right - pad - xR
+        fill.color = 0x33FFFFFF; fill.alpha = (a * 0.4f).toInt()
+        c.drawCircle(xCx, by, xR, fill)
+        stroke.color = Color.WHITE; stroke.alpha = a; stroke.strokeWidth = dp(2f)
+        val xArm = dp(5.5f)
+        c.drawLine(xCx - xArm, by - xArm, xCx + xArm, by + xArm, stroke)
+        c.drawLine(xCx + xArm, by - xArm, xCx - xArm, by + xArm, stroke)
+        hits["close"] = RectF(xCx - xR - dp(8f), by - xR - dp(8f), xCx + xR + dp(8f), by + xR + dp(8f))
         if (Clips.playing) {
             val label = "Stop"
             small.alpha = a; small.textSize = dp(13f); small.color = Color.WHITE
             val tw = small.measureText(label)
-            val bx = cur.right - pad
-            val by = cur.top + headerH / 2
+            val bx = xCx - xR - dp(10f)
             fill.color = 0x33FFFFFF; fill.alpha = (a * 0.35f).toInt()
             tmp.set(bx - tw - dp(22f), by - dp(14f), bx, by + dp(14f))
             c.drawRoundRect(tmp, dp(14f), dp(14f), fill)
@@ -570,11 +588,23 @@ class IslandView(ctx: Context, private val actions: IslandActions) : View(ctx) {
         }
     }
 
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.keyCode == android.view.KeyEvent.KEYCODE_BACK && event.action == android.view.KeyEvent.ACTION_UP
+            && mode != Mode.COMPACT && mode != Mode.CALL) {
+            actions.onClosePanel(); return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (hiddenByUser) return false
         val x = e.rawX; val y = e.rawY
         when (e.actionMasked) {
+            MotionEvent.ACTION_OUTSIDE -> {
+                if (mode != Mode.COMPACT && mode != Mode.CALL) actions.onClosePanel()
+                return true
+            }
             MotionEvent.ACTION_DOWN -> {
                 tmp.set(cur); tmp.inset(-dp(6f), -dp(6f))
                 if (!tmp.contains(x, y)) {
@@ -597,6 +627,7 @@ class IslandView(ctx: Context, private val actions: IslandActions) : View(ctx) {
                         val rowH = dp(44f)
                         val maxScroll = max(0f, clips.size * rowH - 5 * rowH)
                         clipScroll = (clipScroll + dy).coerceIn(0f, maxScroll)
+                        actions.onPanelUsed()
                         invalidate()
                         return true
                     }

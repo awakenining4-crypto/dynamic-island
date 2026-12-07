@@ -26,6 +26,11 @@ class IslandAccessibilityService : AccessibilityService() {
         return super.onUnbind(intent)
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= 40) Island.onLowMemory()
+    }
+
     override fun onDestroy() {
         running = false
         Island.detach(this)

@@ -43,6 +43,11 @@ class IslandNotificationService : NotificationListenerService() {
         super.onListenerDisconnected()
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= 40) Island.onLowMemory()
+    }
+
     override fun onDestroy() {
         connected = false
         watcher?.stop(); watcher = null

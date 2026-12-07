@@ -63,6 +63,9 @@ class StudioActivity : Activity() {
     private var videoFile: File? = null
     private var player: MediaPlayer? = null
     private var busy = false
+    private lateinit var speakCancel: TextView
+    private lateinit var videoCancel: TextView
+    private var videoJob: VideoJob? = null
     private var pendingSave: Pair<File, Boolean>? = null
 
     private val backgrounds = listOf("bg_living" to "Living room", "bg_bedroom" to "Bedroom", "bg_kitchen" to "Kitchen", "bg_villa" to "Villa")
@@ -75,7 +78,7 @@ class StudioActivity : Activity() {
         build()
     }
 
-    override fun onDestroy() { player?.release(); super.onDestroy() }
+    override fun onDestroy() { Voice.cancel(); videoJob?.cancelled = true; player?.release(); super.onDestroy() }
 
     private fun build() {
         root.addView(TextView(this).apply { text = "Voice & Video Studio"; textSize = 26f; setTextColor(INK); typeface = Typeface.create("sans-serif-medium", Typeface.BOLD) })
@@ -106,6 +109,7 @@ class StudioActivity : Activity() {
             c.addView(script)
             c.addView(pillButton("🎙 Speak it in this voice") { speak() })
             speakBar = bar(); c.addView(speakBar)
+            speakCancel = pillButton("Cancel", outline = true) { Voice.cancel() }; speakCancel.visibility = View.GONE; c.addView(speakCancel)
             speakStatus = hint(""); c.addView(speakStatus)
             speakActions = actionRow({ speechFile?.let { play(it) } }, { speechFile?.let { save(it, false) } }, { speechFile?.let { share(it) } })
             c.addView(speakActions)
@@ -122,6 +126,7 @@ class StudioActivity : Activity() {
             c.addView(hint("Background works best with one person, filmed from the waist up. Long videos take a while on older phones."))
             c.addView(pillButton("✨ Make new video") { makeVideo() })
             videoBar = bar(); c.addView(videoBar)
+            videoCancel = pillButton("Cancel", outline = true) { Voice.cancel(); videoJob?.cancelled = true }; videoCancel.visibility = View.GONE; c.addView(videoCancel)
             videoStatus = hint(""); c.addView(videoStatus)
             videoActions = actionRow({ videoFile?.let { openFile(it) } }, { videoFile?.let { save(it, true) } }, { videoFile?.let { share(it) } })
             c.addView(videoActions)
@@ -204,16 +209,18 @@ class StudioActivity : Activity() {
         if (text.isEmpty()) { toast("Type a script first"); return }
         prefs.edit().putString("studio_script", text).apply()
         val voice = selectedVoice(); val tok = token()
-        setBusy(true, speakBar, speakStatus, speakActions, "Starting… (free servers can take 1–3 minutes)")
+        Voice.begin()
+        setBusy(true, speakBar, speakStatus, speakActions, speakCancel, "Starting… (free servers can take 1–3 minutes)")
         Thread {
             try {
                 val pcm = Voice.speak(text, voice.file(), tok, work) { s -> runOnUiThread { speakStatus.text = s } }
                 val out = File(FilesProvider.dir(this), "voice_${System.currentTimeMillis()}.wav")
                 pcm.writeWav(out)
+                Clips.writeScript(this, out, text)
                 speechFile = out
-                runOnUiThread { setBusy(false, speakBar, speakStatus, speakActions, "Done! Tap Play 💗"); speakActions.visibility = View.VISIBLE; play(out) }
+                runOnUiThread { setBusy(false, speakBar, speakStatus, speakActions, speakCancel, "Done! Tap Play 💗"); speakActions.visibility = View.VISIBLE; play(out) }
             } catch (e: Exception) {
-                runOnUiThread { setBusy(false, speakBar, speakStatus, speakActions, e.message ?: "Something went wrong") }
+                runOnUiThread { setBusy(false, speakBar, speakStatus, speakActions, speakCancel, if (e is Voice.Cancelled) "Cancelled." else (e.message ?: "Something went wrong")) }
             }
         }.start()
     }
@@ -260,7 +267,8 @@ class StudioActivity : Activity() {
         val voice = if (cbVoice.isChecked) selectedVoice() else null
         val bg = backgroundBitmap()
         val tok = token()
-        setBusy(true, videoBar, videoStatus, videoActions, "Starting…")
+        Voice.begin()
+        setBusy(true, videoBar, videoStatus, videoActions, videoCancel, "Starting…")
         Thread {
             try {
                 val status: (String) -> Unit = { s -> runOnUiThread { videoStatus.text = s } }
@@ -272,15 +280,15 @@ class StudioActivity : Activity() {
                     src.delete()
                 }
                 val out = File(FilesProvider.dir(this), "video_${System.currentTimeMillis()}.mp4")
-                VideoJob(this, uri, status).run(pcm, bg, out)
+                val job = VideoJob(this, uri, status); videoJob = job; job.run(pcm, bg, out)
                 videoFile = out
                 val where = saveNow(out, true)
                 runOnUiThread {
-                    setBusy(false, videoBar, videoStatus, videoActions, if (where != null) "Done! Saved to $where 💗" else "Done! Tap Save to keep it 💗")
+                    setBusy(false, videoBar, videoStatus, videoActions, videoCancel, if (where != null) "Done! Saved to $where 💗" else "Done! Tap Save to keep it 💗")
                     videoActions.visibility = View.VISIBLE
                 }
             } catch (e: Throwable) {
-                runOnUiThread { setBusy(false, videoBar, videoStatus, videoActions, e.message ?: "Something went wrong") }
+                runOnUiThread { setBusy(false, videoBar, videoStatus, videoActions, videoCancel, if (e.message == "Cancelled") "Cancelled." else (e.message ?: "Something went wrong")) }
             }
         }.start()
     }
@@ -369,8 +377,9 @@ class StudioActivity : Activity() {
     }
 
     // ---------- UI helpers ----------
-    private fun setBusy(on: Boolean, bar: ProgressBar, status: TextView, actions: View, msg: String) {
+    private fun setBusy(on: Boolean, bar: ProgressBar, status: TextView, actions: View, cancel: TextView, msg: String) {
         busy = on; bar.visibility = if (on) View.VISIBLE else View.GONE; status.text = msg
+        cancel.visibility = if (on) View.VISIBLE else View.GONE
         if (on) actions.visibility = View.GONE
     }
 

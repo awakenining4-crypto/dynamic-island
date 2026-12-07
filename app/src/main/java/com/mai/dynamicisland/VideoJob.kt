@@ -23,8 +23,11 @@ import java.nio.ByteOrder
 class VideoJob(private val ctx: Context, private val uri: Uri, private val progress: (String) -> Unit) {
     private val TIMEOUT = 10_000L
     var maxSide = 640
+    @Volatile var cancelled = false
+    private fun check() { if (cancelled) throw Exception("Cancelled") }
 
     fun run(newSound: Pcm?, background: Bitmap?, out: File): File {
+        check()
         val audio: Encoded? = if (newSound != null) { progress("Preparing the new sound…"); Media.encodeAac(newSound) } else Media.copyTrack(ctx, uri, true)
         if (background == null) {
             val video = Media.copyTrack(ctx, uri, false) ?: throw Exception("That file has no video in it")
@@ -157,6 +160,7 @@ class VideoJob(private val ctx: Context, private val uri: Uri, private val progr
                             composite(frame, bg, cur, mw, mh, outW, outH)
                             feedEncoder(enc, frame, outW, outH, pts) { drainEncoder(0) }
                             lastPts = pts; frames++
+                            check()
                             if (frames % 5 == 0) progress(if (durUs > 0) "Changing background… ${(pts * 100 / durUs).coerceIn(0, 99)}%" else "Changing background… frame $frames")
                         } else dec.releaseOutputBuffer(o, false)
                         if (eos) decDone = true

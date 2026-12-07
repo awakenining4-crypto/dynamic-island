@@ -24,6 +24,8 @@ class ShotsTest {
         override fun onLongPress(mode: Mode) {}
         override fun onSwipeUp(mode: Mode) {}
         override fun onCollapsed() {}
+        override fun onClosePanel() {}
+        override fun onPanelUsed() {}
         override fun onBoundsNeeded(r: RectF) {}
     }
 

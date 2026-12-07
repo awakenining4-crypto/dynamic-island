@@ -39,6 +39,7 @@ object Prefs {
     const val F_WAVE = "f_wave"
     const val F_CLIPS = "f_clips"
     const val DURATION = "duration"
+    const val TIP_POPUPS = "tip_popups"
 
     fun sp(c: Context): SharedPreferences = c.applicationContext.getSharedPreferences(NAME, Context.MODE_PRIVATE)
     fun load(c: Context) = IslandSettings(sp(c))

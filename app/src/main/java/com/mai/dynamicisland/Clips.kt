@@ -28,9 +28,26 @@ object Clips {
 
     fun keepLocalCopy(ctx: Context, f: File) {
         try { f.copyTo(File(localDir(ctx), f.name), overwrite = true) } catch (_: Exception) {}
+        val side = File(f.parentFile, f.nameWithoutExtension + ".txt")
+        if (side.exists()) try { side.copyTo(File(localDir(ctx), side.name), overwrite = true) } catch (_: Exception) {}
     }
 
-    fun label(name: String): String {
+    fun writeScript(ctx: Context, f: File, script: String) {
+        val text = script.trim()
+        if (text.isEmpty()) return
+        try { File(f.parentFile, f.nameWithoutExtension + ".txt").writeText(text) } catch (_: Exception) {}
+        try { File(localDir(ctx), f.nameWithoutExtension + ".txt").writeText(text) } catch (_: Exception) {}
+    }
+
+    fun scriptFor(ctx: Context, name: String): String? {
+        val base = name.substringBeforeLast('.') + ".txt"
+        val files = listOf(File(localDir(ctx), base), File(FilesProvider.dir(ctx), base))
+        return files.firstOrNull { it.exists() }?.readText()?.trim()?.ifEmpty { null }
+    }
+
+    fun label(name: String, script: String? = null): String {
+        val words = script?.trim()?.replace(Regex("\\s+"), " ")?.let { if (it.length > 42) it.take(40).trimEnd() + "…" else it }
+        if (!words.isNullOrBlank()) return words
         val base = name.substringBeforeLast('.')
         val m = Regex("^voice_(\\d+)$").find(base)
         if (m != null) {
@@ -47,7 +64,7 @@ object Clips {
             if (name.endsWith(".mp4", true)) return
             if (!name.endsWith(".wav", true) && !name.endsWith(".m4a", true) && !name.endsWith(".mp3", true) && !name.endsWith(".aac", true) && !name.endsWith(".ogg", true)) return
             val old = out[name]
-            if (old == null || modified >= old.modified) out[name] = Clip(name, label(name), file, uri, modified)
+            if (old == null || modified >= old.modified) out[name] = Clip(name, label(name, scriptFor(ctx, name)), file, uri, modified)
         }
         localDir(ctx).listFiles()?.forEach { add(it.name, it, null, it.lastModified()) }
         FilesProvider.dir(ctx).listFiles()?.forEach { add(it.name, it, null, it.lastModified()) }
