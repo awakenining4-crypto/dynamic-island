@@ -28,7 +28,7 @@ import java.net.URL
  * (for flaky mobile data), then opens the system installer. Android cannot install silently.
  */
 object Updater {
-    const val API = "https://api.github.com/repos/awakenining4-crypto/dynamic-island/releases/latest"
+    const val API = "https://api.github.com/repos/awakenining4-crypto/dynamic-island-app/releases/latest"
     const val EXTRA_INSTALL = "install_update"
     const val AUTO = "auto_update"
     const val JOB_ID = 71

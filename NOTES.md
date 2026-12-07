@@ -26,3 +26,7 @@ Native Kotlin, no libraries, minSdk 23, targetSdk 36. Default pill color hot pin
 - Settings row + one-time tip to hide the phone's own heads-up / Brief pop-up style (does not cancel other apps' notifications).
 - Studio speak/video: Cancel button; Voice/VideoJob/Updater respect cancel. Clip rows show first words of the script (sidecar .txt).
 - Low-memory: App + services collapse the panel and stop clip playback.
+
+## 1.3.2 Public download page
+- Updater API now checks https://api.github.com/repos/awakenining4-crypto/dynamic-island-app/releases/latest (public, APK-only repo). versionCode 6.
+- Publish each new APK to both repos until users have installed 1.3.2; then the source repo can be made private. Do not privatize dynamic-island before 1.3.2 is installed, or 1.3.1 clients stop seeing updates.

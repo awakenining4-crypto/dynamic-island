@@ -27,7 +27,7 @@ class UpdaterTest {
           "tag_name": "v1.2.0",
           "assets": [
             {"name": "notes.txt", "size": 10, "browser_download_url": "https://example.com/notes.txt"},
-            {"name": "DynamicIsland-1.2.0.apk", "size": 8700000, "browser_download_url": "https://github.com/awakenining4-crypto/dynamic-island/releases/download/v1.2.0/DynamicIsland-1.2.0.apk"}
+            {"name": "DynamicIsland-1.2.0.apk", "size": 8700000, "browser_download_url": "https://github.com/awakenining4-crypto/dynamic-island-app/releases/download/v1.2.0/DynamicIsland-1.2.0.apk"}
           ]
         }
         """.trimIndent()
