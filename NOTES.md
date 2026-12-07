@@ -30,3 +30,11 @@ Native Kotlin, no libraries, minSdk 23, targetSdk 36. Default pill color hot pin
 ## 1.3.2 Public download page
 - Updater API now checks https://api.github.com/repos/awakenining4-crypto/dynamic-island-app/releases/latest (public, APK-only repo). versionCode 6.
 - Publish each new APK to both repos until users have installed 1.3.2; then the source repo can be made private. Do not privatize dynamic-island before 1.3.2 is installed, or 1.3.1 clients stop seeing updates.
+
+## 1.4.0 Home screen glass (iPhone Duo effect)
+- DuoEffect.kt: when the home screen comes to the front (accessibility TYPE_WINDOW_STATE_CHANGED, launcher package from <queries> HOME + known launchers) or after unlock (USER_PRESENT / SCREEN_ON without keyguard, only if home was the last app), show a full-screen blurred copy of the home screen, hold 650 ms, fade out 1.4 s (clock-driven), remove. Hard timeout 4.5 s; also removed when leaving home, screen off, rotation, low memory, service off.
+- Picture: AccessibilityService.takeScreenshot (Android 11+, canTakeScreenshot=true), downscaled to 1/4, 3 box-blur passes. Android 10 and older: wallpaper (WallpaperManager, if readable) blurred; if not readable, a soft frosted veil. Android 13+ blocks wallpaper for normal apps.
+- Overlay: TYPE_ACCESSIBILITY_OVERLAY, FLAG_NOT_TOUCHABLE (touches always pass through). Drawn oversized 1.16x so tilt never shows edges.
+- Tilt: rotation vector (fallback game rotation / gravity / accelerometer), gravity vector in screen coords vs baseline at show time, full shift at ~22 degrees, smoothed; sensor unregistered when hidden.
+- Settings card "Home screen glass (iPhone Duo)": Glass effect + Tilt switches (both default on). Needs the accessibility service.
+- versionCode 7. Paparazzi renders: ./gradlew recordPaparazziDebug --tests '*DuoTest*'.
