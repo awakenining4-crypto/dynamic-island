@@ -197,6 +197,15 @@ class SettingsScreen(private val ctx: Context, private val rebuild: () -> Unit) 
             slider(c, "Notification stays for", Prefs.DURATION, 4, 2, 10, "s")
         }
 
+        card("Home screen glass (iPhone Duo)") { c ->
+            switchRow(c, "Glass effect", "When your home screen appears, it shows frosted and blurry, then clears up by itself", Prefs.DUO_GLASS, true)
+            switchRow(c, "Tilt", "Tilt the phone and the frosted layer moves a little with it", Prefs.DUO_TILT, true)
+            c.addView(TextView(ctx).apply {
+                text = "Needs the Accessibility switch in Setup (step 1). Touches always go straight through. On Android 10 and older it uses your wallpaper for the blur, if the phone allows it."
+                textSize = 12.5f; setTextColor(MUTED); setPadding(0, dp(6), 0, 0)
+            })
+        }
+
         card("Try it") { c ->
             c.addView(TextView(ctx).apply { text = "Tap: open  •  Hold: expand  •  Swipe up: dismiss"; textSize = 13f; setTextColor(MUTED); setPadding(0, 0, 0, dp(10)) })
             val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }

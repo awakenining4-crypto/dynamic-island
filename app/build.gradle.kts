@@ -18,8 +18,8 @@ android {
         applicationId = "com.mai.dynamicisland"
         minSdk = 23
         targetSdk = 36
-        versionCode = 6
-        versionName = "1.3.2"
+        versionCode = 7
+        versionName = "1.4.0"
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
     }
 

@@ -1,4 +1,4 @@
 <resources>
     <string name="app_name">Dynamic Island</string>
-    <string name="accessibility_desc">Draws the pink Dynamic Island pill at the top of your screen. It does not read what is on your screen.</string>
+    <string name="accessibility_desc">Draws the pink Dynamic Island pill at the top of your screen. The Glass effect also takes a quick picture of your home screen to blur it. It does not read your messages.</string>
 </resources>
