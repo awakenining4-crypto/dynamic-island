@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.app.KeyguardManager
 import android.app.WallpaperManager
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -52,6 +53,7 @@ object DuoEffect {
     const val FADE_MS = 1400L
     const val HARD_TIMEOUT_MS = 4500L
     private const val RETRIGGER_GAP_MS = 1200L
+    private val NOT_HOME = setOf("com.android.settings", "com.android.tv.settings")
     private val KNOWN_LAUNCHERS = setOf(
         "com.sec.android.app.launcher", "com.google.android.apps.nexuslauncher", "com.android.launcher3",
         "com.miui.home", "com.mi.android.globallauncher", "com.oppo.launcher", "com.android.launcher",
@@ -64,6 +66,7 @@ object DuoEffect {
 
     private var svc: AccessibilityService? = null
     private var wm: WindowManager? = null
+    private var overlayWm: WindowManager? = null
     private var view: DuoGlassView? = null
     private var fadeTick: Runnable? = null
     private var receiversOn = false
@@ -74,6 +77,7 @@ object DuoEffect {
     private var lastShownAt = 0L
     private var generation = 0
     private var capturing = false
+    private var forceNext = false
 
     // ---------------- lifecycle (accessibility service) ----------------
     fun onServiceConnected(s: AccessibilityService) {
@@ -123,40 +127,139 @@ object DuoEffect {
      * just before the keyguard goes away), and the home screen was the last thing in front, show it.
      */
     private fun unlocked() {
-        if (launcherWasVisible) main.post { trigger("unlock") }
+        val s = svc ?: return
+        if (!glassOn(s)) return
+        if (launcherWasVisible) { main.post { trigger("unlock") }; return }
+        // We don't know what was in front before the screen went off (e.g. the service started
+        // while the phone was locked). Ask the usage history if the user allowed it; otherwise skip.
+        blurPool.execute {
+            if (lastForegroundIsHome(s)) main.post { launcherWasVisible = true; trigger("unlock-usage") }
+        }
+    }
+
+    private fun lastForegroundIsHome(s: Context): Boolean {
+        if (Build.VERSION.SDK_INT < 22) return false
+        return try {
+            val usm = s.getSystemService(Context.USAGE_STATS_SERVICE) as? android.app.usage.UsageStatsManager ?: return false
+            val now = System.currentTimeMillis()
+            val events = usm.queryEvents(now - 10 * 60_000L, now)
+            val e = android.app.usage.UsageEvents.Event()
+            var last: String? = null
+            while (events.hasNextEvent()) {
+                events.getNextEvent(e)
+                @Suppress("DEPRECATION")
+                val fg = e.eventType == android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND
+                if (fg) last = e.packageName
+            }
+            last != null && isHome(s, last, "")
+        } catch (_: Throwable) { false }
     }
 
     /**
-     * Window-state events: detect the home screen coming to the front (or leaving it).
-     * Uses only the event's package name, so the service doesn't need to read screen content.
+     * Window events: follow which app is in front and notice when the home screen comes to the front.
+     *
+     * Uses only the event's package / class name, so the service doesn't need to read screen content.
+     * Going home with the Home button or a gesture often sends events from system windows (system UI,
+     * the keyboard, Samsung edge panels...) and those must not count as "leaving home". Dialogs and
+     * pop-ups on top of an app don't count either.
      */
     fun onEvent(event: AccessibilityEvent?) {
         val s = svc ?: return
-        if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        if (event == null) return
+        val type = event.eventType
+        if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            // Window list changed (e.g. after the Home gesture). Check which app window is in front,
+            // but only if the system lets this service see window packages.
+            checkWindowsLater(s)
+            return
+        }
+        if (type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
         val cls = event.className?.toString() ?: ""
+        note("state $pkg/$cls")
         if (pkg == s.packageName) {
             // Our own settings / studio screen is in front: hide. Our overlay windows don't count.
-            if (cls.startsWith(s.packageName) && cls.endsWith("Activity")) {
+            if (cls.startsWith(s.packageName) && cls.endsWith("Activity") && !forceNext) {
                 launcherWasVisible = false
-                main.post { if (view != null) hide() }
+                main.post { if (view != null || capturing) hide() }
             }
             return
         }
-        if (isTransient(pkg) || isDialogClass(cls)) return
-        if (pkg in homes(s)) {
+        if (isTransient(pkg)) return
+        if (isHome(s, pkg, cls)) {
             val was = launcherWasVisible
             launcherWasVisible = true
             if (!was) main.post { trigger("home") }
-        } else {
-            launcherWasVisible = false
-            main.post { if (view != null) hide() }
+            return
         }
+        if (isDialogClass(cls)) return
+        // A view class (android.widget.FrameLayout...) is a window, not an app coming to the front.
+        if (cls.startsWith("android.widget.") || cls.startsWith("android.view.") || cls.startsWith("android.inputmethodservice.")) return
+        if (!looksLikeActivity(s, pkg, cls)) return
+        launcherWasVisible = false
+        main.post { if (view != null || capturing) hide() }
+    }
+
+    private var windowsCheckPending = false
+    private fun checkWindowsLater(s: AccessibilityService) {
+        if (windowsCheckPending) return
+        windowsCheckPending = true
+        main.postDelayed({
+            windowsCheckPending = false
+            val front = foregroundFromWindows(s) ?: return@postDelayed
+            val (pkg, cls) = front
+            note("windows front $pkg/$cls")
+            if (pkg == s.packageName || isTransient(pkg)) return@postDelayed
+            if (isHome(s, pkg, cls)) {
+                val was = launcherWasVisible
+                launcherWasVisible = true
+                if (!was) trigger("home-windows")
+            } else if (looksLikeActivity(s, pkg, cls) && !isDialogClass(cls)) {
+                // Another app is in front now. If its own window event was missed, still notice we left home.
+                launcherWasVisible = false
+            }
+        }, 250)
+    }
+
+    /** Topmost application window's package, when readable (needs window-content access on some phones). */
+    private fun foregroundFromWindows(s: AccessibilityService): Pair<String, String>? {
+        return try {
+            val wins = s.windows ?: return null
+            var best: Pair<String, String>? = null
+            var bestLayer = Int.MIN_VALUE
+            for (w in wins) {
+                if (w.type != android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                val root = w.root ?: continue
+                val pkg = root.packageName?.toString() ?: continue
+                if (w.layer > bestLayer) { bestLayer = w.layer; best = pkg to (root.className?.toString() ?: "") }
+            }
+            best
+        } catch (_: Throwable) { null }
     }
 
     private fun isDialogClass(cls: String): Boolean {
         val c = cls.lowercase()
         return c.contains("dialog") || c.contains("popup") || c.contains("toast")
+    }
+
+    /** True if the class is an activity of that package (checked with the package manager, cached). */
+    private val activityCache = HashMap<String, Boolean>()
+    private fun looksLikeActivity(s: Context, pkg: String, cls: String): Boolean {
+        if (cls.isEmpty()) return false
+        if (cls.endsWith("Activity")) return true
+        val key = "$pkg/$cls"
+        activityCache[key]?.let { return it }
+        val full = if (cls.startsWith(".")) pkg + cls else cls
+        val isAct = try {
+            s.packageManager.getActivityInfo(ComponentName(pkg, full), 0) != null
+        } catch (_: Throwable) {
+            // Not visible to us or not an activity. Treat unknown top-level classes as activities only
+            // if they don't look like a plain view.
+            !full.startsWith("android.")
+        }
+        if (activityCache.size > 200) activityCache.clear()
+        activityCache[key] = isAct
+        return isAct
     }
 
     // ---------------- detection helpers ----------------
@@ -168,21 +271,63 @@ object DuoEffect {
         if (homePackages.isEmpty() || now - homePackagesAt > 60_000) {
             try {
                 val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-                homePackages = s.packageManager.queryIntentActivities(i, PackageManager.MATCH_ALL)
-                    .mapNotNull { it.activityInfo?.packageName }.toSet() + KNOWN_LAUNCHERS
+                val found = s.packageManager.queryIntentActivities(i, PackageManager.MATCH_ALL)
+                    .mapNotNull { it.activityInfo?.packageName }.toMutableSet()
+                try {
+                    s.packageManager.resolveActivity(i, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName?.let { found += it }
+                } catch (_: Throwable) {}
+                // Settings declares a HOME activity (FallbackHome, shown only before the launcher starts).
+                found -= NOT_HOME
+                homePackages = found + KNOWN_LAUNCHERS
+                note("launchers: ${homePackages.joinToString()}")
             } catch (_: Throwable) {}
             homePackagesAt = now
         }
         return homePackages
     }
 
-    /** System UI (shade, volume), keyboards and permission dialogs on top of home don't count as leaving it. */
+    /**
+     * Home = the default launcher, any app that has a HOME activity, well-known launchers, or a
+     * window whose class name says it is a launcher (Samsung One UI: ...launcher.activities.LauncherActivity).
+     */
+    private fun isHome(s: Context, pkg: String, cls: String): Boolean {
+        if (pkg in homes(s)) return true
+        val c = cls.lowercase()
+        if ((c.contains("launcher") || c.endsWith(".home")) && !c.contains("settings") && !pkg.startsWith("com.android.settings")) {
+            homePackages = homePackages + pkg
+            return true
+        }
+        return false
+    }
+
+    /**
+     * System windows that appear on top of whatever is in front (system UI, shade, volume, keyboards,
+     * Samsung edge panel / always-on display / screen capture, permission dialogs) don't count as
+     * leaving home.
+     */
     private fun isTransient(pkg: String): Boolean {
         if (pkg == "com.android.systemui" || pkg == "android") return true
         if (pkg.contains("inputmethod") || pkg.contains("keyboard") || pkg.contains("honeyboard")) return true
         if (pkg.contains("permissioncontroller")) return true
+        if (pkg.startsWith("com.samsung.android.app.cocktailbarservice")) return true // Edge panel
+        if (pkg.startsWith("com.samsung.android.app.aodservice")) return true
+        if (pkg.startsWith("com.samsung.android.app.smartcapture")) return true
+        if (pkg == "com.samsung.android.app.routines") return true
+        if (pkg.startsWith("com.samsung.android.themestore")) return false
         return false
     }
+
+    // ---------------- diagnostics (kept in memory, shown under the Test button) ----------------
+    private val logLines = ArrayDeque<String>()
+    fun note(msg: String) {
+        synchronized(logLines) {
+            val t = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+            logLines.addLast("$t $msg")
+            while (logLines.size > 14) logLines.removeFirst()
+        }
+        Log.d(TAG, msg)
+    }
+    fun diagnostics(): String = synchronized(logLines) { logLines.joinToString("\n") }
 
     private fun screenOnAndUnlocked(c: Context): Boolean {
         return try {
@@ -193,79 +338,142 @@ object DuoEffect {
     }
 
     // ---------------- show / hide ----------------
-    private fun trigger(reason: String) {
-        val s = svc ?: return
-        if (!glassOn(s)) return
-        if (!screenOnAndUnlocked(s)) return
+    /**
+     * "Test glass effect" in settings: shows the effect right away, over whatever is on screen.
+     * Works through the accessibility service; if that is off but "Display over apps" is allowed,
+     * the overlay is drawn from the app instead (wallpaper / frosted fallback).
+     */
+    fun testNow(ctx: Context): String {
+        val s = svc
+        if (s != null) {
+            main.post { trigger("test", force = true) }
+            return "Showing the glass effect…"
+        }
+        if (Island.canDrawOverlays(ctx)) {
+            main.post {
+                appOverlayCtx = ctx.applicationContext
+                trigger("test-overlay", force = true)
+            }
+            return "Showing the glass effect… (Accessibility is off, so the home-screen detection won't run until you turn it on.)"
+        }
+        return "Turn Dynamic Island back on in Accessibility (Setup step 1) to use the glass effect."
+    }
+
+    val serviceConnected: Boolean get() = svc != null
+    private var appOverlayCtx: Context? = null
+
+    private fun hostCtx(): Context? = svc ?: appOverlayCtx
+
+    private fun trigger(reason: String, force: Boolean = false) {
+        val s = hostCtx() ?: return
+        if (!force && !glassOn(s)) return
+        if (!force && !screenOnAndUnlocked(s)) return
         val now = SystemClock.uptimeMillis()
-        if (now - lastShownAt < RETRIGGER_GAP_MS) return
-        if (capturing) return
+        if (!force && now - lastShownAt < RETRIGGER_GAP_MS) return
+        if (capturing && !force) return
         removeOverlay()
         lastShownAt = now
         capturing = true
+        forceNext = force
         val gen = ++generation
-        Log.d(TAG, "trigger $reason")
-        if (Build.VERSION.SDK_INT >= 30) {
+        note("start ($reason)")
+        val a11y = svc
+        if (Build.VERSION.SDK_INT >= 30 && a11y != null) {
             var done = false
             val fallback = Runnable {
                 if (done || gen != generation) return@Runnable
                 done = true
                 capturing = false
+                note("screenshot timed out, using fallback")
                 showFallback(s, gen)
             }
-            main.postDelayed(fallback, 1200)
-            try {
-                s.takeScreenshot(Display.DEFAULT_DISPLAY, blurPool, object : AccessibilityService.TakeScreenshotCallback {
-                    override fun onSuccess(shot: AccessibilityService.ScreenshotResult) {
-                        val small = try { screenshotToSmall(shot) } catch (t: Throwable) { Log.w(TAG, "shot", t); null }
-                        val blurred = small?.let { try { frost(it) } catch (t: Throwable) { null } }
-                        main.post {
-                            if (done || gen != generation) { blurred?.recycle(); return@post }
-                            done = true
-                            main.removeCallbacks(fallback)
-                            capturing = false
-                            if (blurred != null) show(s, blurred, gen) else showFallback(s, gen)
-                        }
-                    }
-
-                    override fun onFailure(errorCode: Int) {
-                        Log.d(TAG, "screenshot failed $errorCode")
-                        main.post { fallback.run() }
-                    }
-                })
-            } catch (t: Throwable) {
-                Log.w(TAG, "takeScreenshot", t)
-                fallback.run()
-            }
+            main.postDelayed(fallback, 1500)
+            requestShot(a11y, s, gen, fallback, { done }, { done = true }, retried = false)
         } else {
             capturing = false
             showFallback(s, gen)
         }
     }
 
-    private fun showFallback(s: AccessibilityService, gen: Int) {
+    @android.annotation.TargetApi(30)
+    private fun requestShot(
+        a11y: AccessibilityService, s: Context, gen: Int, fallback: Runnable,
+        isDone: () -> Boolean, markDone: () -> Unit, retried: Boolean,
+    ) {
+        try {
+            a11y.takeScreenshot(Display.DEFAULT_DISPLAY, blurPool, object : AccessibilityService.TakeScreenshotCallback {
+                override fun onSuccess(shot: AccessibilityService.ScreenshotResult) {
+                    val small = try { screenshotToSmall(shot) } catch (t: Throwable) { note("shot convert error ${t.javaClass.simpleName}"); null }
+                    val blurred = small?.let { try { frost(it) } catch (t: Throwable) { null } }
+                    main.post {
+                        if (isDone() || gen != generation) { blurred?.recycle(); return@post }
+                        markDone()
+                        main.removeCallbacks(fallback)
+                        capturing = false
+                        if (blurred != null) { note("screenshot ok"); saveHomeLater(s, blurred); show(s, blurred, gen) }
+                        else { note("screenshot unreadable, using fallback"); showFallback(s, gen) }
+                    }
+                }
+
+                override fun onFailure(errorCode: Int) {
+                    main.post {
+                        if (isDone() || gen != generation) return@post
+                        note("screenshot failed code $errorCode")
+                        // 3 = interval too short: try once more shortly, still within the fallback deadline.
+                        if (!retried && errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+                            main.postDelayed({
+                                if (!isDone() && gen == generation) requestShot(a11y, s, gen, fallback, isDone, markDone, true)
+                            }, 380)
+                            return@post
+                        }
+                        fallback.run()
+                    }
+                }
+            })
+        } catch (t: Throwable) {
+            note("takeScreenshot error ${t.javaClass.simpleName}")
+            fallback.run()
+        }
+    }
+
+    private fun showFallback(s: Context, gen: Int) {
         if (gen != generation) return
         blurPool.execute {
-            val wall = try { wallpaperSmall(s) } catch (t: Throwable) { null }
-            val blurred = wall?.let { try { frost(it) } catch (t: Throwable) { null } }
+            var blurred: Bitmap? = null
+            var source = "frosted veil"
+            // 1) a home screen we saved earlier (from a screenshot taken while on the home screen)
+            val saved = try { loadSavedHome(s) } catch (t: Throwable) { null }
+            if (saved != null) { blurred = saved; source = "saved home screen" }
+            // 2) the wallpaper, if the phone lets a normal app read it
+            if (blurred == null) {
+                val wall = try { wallpaperSmall(s) } catch (t: Throwable) { null }
+                blurred = wall?.let { try { frost(it) } catch (t: Throwable) { null } }
+                if (blurred != null) source = "wallpaper"
+            }
+            val b = blurred
             main.post {
-                if (gen != generation) { blurred?.recycle(); return@post }
-                show(s, blurred, gen)
+                if (gen != generation) { b?.recycle(); return@post }
+                note("fallback: $source")
+                show(s, b, gen)
             }
         }
     }
 
-    private fun show(s: AccessibilityService, bmp: Bitmap?, gen: Int) {
+    private fun show(ctx: Context, bmp: Bitmap?, gen: Int) {
+        val s = ctx
         if (gen != generation) { bmp?.recycle(); return }
-        if (!glassOn(s)) { bmp?.recycle(); return }
-        val w = wm ?: return
+        if (!forceNext && !glassOn(s)) { bmp?.recycle(); return }
+        val w = (wm ?: (s.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)) ?: return
         removeOverlay()
         try {
             val v = DuoGlassView(s)
             v.image = bmp
             val (sw, sh) = realSize()
+            val type = if (svc != null) WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+            else if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_SYSTEM_ERROR
             val p = WindowManager.LayoutParams(
-                sw, sh, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                sw, sh, type,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -282,10 +490,12 @@ object DuoEffect {
             p.title = "DynamicIslandGlass"
             w.addView(v, p)
             view = v
+            overlayWm = w
+            note(if (bmp != null) "shown (picture)" else "shown (frosted veil)")
             if (tiltOn(s)) v.startTilt(s)
             startFade(v)
         } catch (t: Throwable) {
-            Log.w(TAG, "show failed", t)
+            note("show failed: ${t.javaClass.simpleName} ${t.message ?: ""}")
             view = null
             bmp?.recycle()
         }
@@ -310,7 +520,7 @@ object DuoEffect {
                     val f = ((t - HOLD_MS).toFloat() / FADE_MS).coerceIn(0f, 1f)
                     // smooth ease in-out
                     v.alpha = 1f - (f * f * (3f - 2f * f))
-                    if (f >= 1f) { removeOverlay(); return }
+                    if (f >= 1f) { forceNext = false; removeOverlay(); return }
                 }
                 main.postDelayed(this, 16)
             }
@@ -328,6 +538,7 @@ object DuoEffect {
         if (Looper.myLooper() != Looper.getMainLooper()) { main.post { hide() }; return }
         generation++
         capturing = false
+        forceNext = false
         removeOverlay()
     }
 
@@ -338,8 +549,9 @@ object DuoEffect {
         hardStop = null
         val v = view ?: return
         v.stopTilt()
-        try { wm?.removeViewImmediate(v) } catch (t: Throwable) {
-            try { wm?.removeView(v) } catch (_: Throwable) {}
+        val w = overlayWm ?: wm
+        try { w?.removeViewImmediate(v) } catch (t: Throwable) {
+            try { w?.removeView(v) } catch (_: Throwable) {}
         }
         view = null
         v.image?.let { if (!it.isRecycled) it.recycle() }
@@ -350,8 +562,11 @@ object DuoEffect {
 
     @Suppress("DEPRECATION")
     private fun realSize(): Pair<Int, Int> = try {
-        val dm = DisplayMetrics(); wm!!.defaultDisplay.getRealMetrics(dm); dm.widthPixels to dm.heightPixels
-    } catch (t: Throwable) { 1080 to 1920 }
+        val dm = DisplayMetrics(); (wm ?: overlayWm)!!.defaultDisplay.getRealMetrics(dm); dm.widthPixels to dm.heightPixels
+    } catch (t: Throwable) {
+        val dm = (svc ?: appOverlayCtx)?.resources?.displayMetrics
+        (dm?.widthPixels ?: 1080) to (dm?.heightPixels ?: 1920)
+    }
 
     // ---------------- pictures ----------------
     @android.annotation.TargetApi(30)
@@ -370,6 +585,33 @@ object DuoEffect {
         } finally {
             hb.close()
         }
+    }
+
+    /**
+     * Saves a small blurred copy of the home screen after a successful screenshot, so phones where a
+     * later screenshot fails (rate limit, error) can still show the real home screen blurred.
+     */
+    private var savedAt = 0L
+    private fun saveHomeLater(c: Context, blurred: Bitmap) {
+        val now = SystemClock.uptimeMillis()
+        if (now - savedAt < 60_000) return
+        if (!launcherWasVisible) return
+        savedAt = now
+        val copy = try { blurred.copy(Bitmap.Config.ARGB_8888, false) } catch (t: Throwable) { null } ?: return
+        val app = c.applicationContext
+        blurPool.execute {
+            try {
+                java.io.FileOutputStream(java.io.File(app.filesDir, "duo_home.jpg")).use { out ->
+                    copy.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                }
+            } catch (_: Throwable) {} finally { copy.recycle() }
+        }
+    }
+
+    private fun loadSavedHome(c: Context): Bitmap? {
+        val f = java.io.File(c.applicationContext.filesDir, "duo_home.jpg")
+        if (!f.exists() || f.length() == 0L) return null
+        return try { android.graphics.BitmapFactory.decodeFile(f.path) } catch (t: Throwable) { null }
     }
 
     /** Home wallpaper, only if the system lets a normal app read it (often blocked on Android 13+). */
@@ -495,9 +737,14 @@ class DuoGlassView(ctx: Context) : View(ctx), SensorEventListener {
             veil.color = 0x14FFFFFF
             c.drawRect(0f, 0f, w, h, veil)
         } else {
-            // No picture available: soft frosted veil with a gentle diagonal shade that moves with the tilt.
-            veil.shader = android.graphics.LinearGradient(
-                dx, dy, w + dx, h + dy, 0xB3F4F4F8.toInt(), 0x99DCDCE6.toInt(), android.graphics.Shader.TileMode.CLAMP
+            // No picture available: milky frosted layer over the real screen, with a soft light
+            // reflection that slides with the tilt.
+            veil.shader = null
+            veil.color = 0xCCF1F1F6.toInt()
+            c.drawRect(0f, 0f, w, h, veil)
+            val r = maxOf(w, h) * 0.7f
+            veil.shader = android.graphics.RadialGradient(
+                w * 0.35f + dx * 2f, h * 0.3f + dy * 2f, r, 0x66FFFFFF, 0x00FFFFFF, android.graphics.Shader.TileMode.CLAMP
             )
             c.drawRect(0f, 0f, w, h, veil)
             veil.shader = null

@@ -94,6 +94,9 @@ class SettingsScreen(private val ctx: Context, private val rebuild: () -> Unit) 
     private lateinit var preview: PreviewView
     private val stepViews = ArrayList<Pair<TextView, () -> Boolean>>()
     private lateinit var statusLine: TextView
+    private var duoStatus: TextView? = null
+    private var a11yBanner: LinearLayout? = null
+    private var duoLog: TextView? = null
 
     private val colors = listOf(
         "Hot pink" to 0xFFFF2D8A.toInt(), "Rose" to 0xFFFF5C93.toInt(), "Bubblegum" to 0xFFFF77C8.toInt(),
@@ -123,6 +126,24 @@ class SettingsScreen(private val ctx: Context, private val rebuild: () -> Unit) 
         })
         preview = PreviewView(ctx)
         root.addView(preview, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(150)).apply { bottomMargin = dp(14) })
+
+        // Shown only when the Accessibility switch is off (an app update can switch it off by itself).
+        a11yBanner = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            background = GradientDrawable().apply { setColor(0xFFFFEBEE.toInt()); cornerRadius = dp(18).toFloat(); setStroke(dp(1), 0xFFEF9A9A.toInt()) }
+        }
+        a11yBanner!!.addView(TextView(ctx).apply {
+            text = "Turn Dynamic Island back on in Accessibility"
+            textSize = 16f; setTextColor(0xFFC62828.toInt()); typeface = Typeface.DEFAULT_BOLD
+        })
+        a11yBanner!!.addView(TextView(ctx).apply {
+            text = "The island and the home screen glass effect need it. Updating the app can switch it off. Tap here, find \"Dynamic Island\". If it is off, switch it on. If it already looks on, switch it off and on again."
+            textSize = 13f; setTextColor(INK); setPadding(0, dp(4), 0, dp(8))
+        })
+        a11yBanner!!.addView(pillButton("Open Accessibility", outline = false) { open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
+        a11yBanner!!.setOnClickListener { open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        root.addView(a11yBanner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(14) })
 
         // Setup
         card("Setup") { c ->
@@ -200,10 +221,20 @@ class SettingsScreen(private val ctx: Context, private val rebuild: () -> Unit) 
         card("Home screen glass (iPhone Duo)") { c ->
             switchRow(c, "Glass effect", "When your home screen appears, it shows frosted and blurry, then clears up by itself", Prefs.DUO_GLASS, true)
             switchRow(c, "Tilt", "Tilt the phone and the frosted layer moves a little with it", Prefs.DUO_TILT, true)
+            duoStatus = TextView(ctx).apply { textSize = 13f; setPadding(0, dp(6), 0, dp(4)) }
+            c.addView(duoStatus)
+            duoLog = TextView(ctx).apply { textSize = 11f; setTextColor(MUTED); typeface = Typeface.MONOSPACE; setPadding(0, dp(6), 0, 0) }
+            c.addView(pillButton("Test glass effect", outline = false) {
+                val msg = DuoEffect.testNow(ctx)
+                Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+                duoLog?.postDelayed({ updateDuoStatus() }, 2500)
+            })
             c.addView(TextView(ctx).apply {
-                text = "Needs the Accessibility switch in Setup (step 1). Touches always go straight through. On Android 10 and older it uses your wallpaper for the blur, if the phone allows it."
+                text = "Tap Test, then press your Home button to see it on the home screen. It needs the Accessibility switch in Setup (step 1). Touches always go straight through. On Android 10 and older it uses your wallpaper for the blur, if the phone allows it, or a soft frosted layer."
                 textSize = 12.5f; setTextColor(MUTED); setPadding(0, dp(6), 0, 0)
             })
+            duoLog?.let { c.addView(it) }
+            updateDuoStatus()
         }
 
         card("Try it") { c ->
@@ -263,12 +294,26 @@ class SettingsScreen(private val ctx: Context, private val rebuild: () -> Unit) 
             else -> "Do steps 1 and 2 below to start your island."
         }
         preview.invalidate()
+        updateDuoStatus()
+    }
+
+    private fun updateDuoStatus() {
+        val glass = sp().getBoolean(Prefs.DUO_GLASS, true)
+        val a11y = a11yOn()
+        a11yBanner?.visibility = if (a11y) View.GONE else View.VISIBLE
+        val t = duoStatus ?: return
+        when {
+            !a11y -> { t.text = "⚠ Turn Dynamic Island back on in Accessibility (Setup step 1). The glass effect can't see your home screen until then."; t.setTextColor(0xFFC62828.toInt()) }
+            !glass -> { t.text = "Glass effect is switched off."; t.setTextColor(MUTED) }
+            else -> { t.text = "✓ Ready. Go to your home screen to see the glass effect."; t.setTextColor(0xFF1B8A4B.toInt()) }
+        }
+        duoLog?.text = DuoEffect.diagnostics()
     }
 
     private fun a11yOn(): Boolean {
-        if (IslandAccessibilityService.running) return true
-        val s = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
-        return s.split(':').any { ComponentName.unflattenFromString(it)?.let { c -> c.packageName == ctx.packageName } == true }
+        // The settings screen lives in the same process as the service, so "running" tells the truth.
+        // After an update the switch can still look on while the service is crashed / not bound.
+        return IslandAccessibilityService.running
     }
 
     private fun notifOn(): Boolean {
