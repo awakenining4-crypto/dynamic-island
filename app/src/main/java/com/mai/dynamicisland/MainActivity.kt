@@ -26,7 +26,54 @@ private const val INK = 0xFF2B0A1C.toInt()
 private const val MUTED = 0xFF8A5A73.toInt()
 
 class MainActivity : Activity() {
+    companion object {
+        const val EXTRA_DND_SETUP = "dnd_setup"
+        private const val REQ_DND_ROLE = 41
+        private const val REQ_DND_PERMS = 42
+    }
     private var screen: SettingsScreen? = null
+
+    /** Asks for whatever the call blocker needs: the call-screening role (Android 10+) or phone permissions (Android 9). */
+    fun requestDndSetup() {
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val rm = getSystemService(android.app.role.RoleManager::class.java) ?: return
+                if (!rm.isRoleAvailable(android.app.role.RoleManager.ROLE_CALL_SCREENING)) {
+                    Toast.makeText(this, "This phone doesn't let apps block calls.", Toast.LENGTH_LONG).show(); return
+                }
+                if (rm.isRoleHeld(android.app.role.RoleManager.ROLE_CALL_SCREENING)) { screen?.updateStatus(); return }
+                startActivityForResult(rm.createRequestRoleIntent(android.app.role.RoleManager.ROLE_CALL_SCREENING), REQ_DND_ROLE)
+            } else if (Build.VERSION.SDK_INT == 28) {
+                requestPermissions(arrayOf("android.permission.ANSWER_PHONE_CALLS", "android.permission.READ_PHONE_STATE"), REQ_DND_PERMS)
+            } else {
+                Toast.makeText(this, "Call blocking needs Android 9 or newer.", Toast.LENGTH_LONG).show()
+            }
+        } catch (t: Throwable) {
+            Toast.makeText(this, "Couldn't open the call blocking permission.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_DND_ROLE) {
+            if (resultCode != RESULT_OK && Dnd.isOn(this)) Dnd.setOn(this, false)
+            recreate()
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_DND_PERMS) {
+            if (!Dnd.ready(this) && Dnd.isOn(this)) Dnd.setOn(this, false)
+            recreate()
+        }
+    }
+
+    private fun maybeDndSetup() {
+        if (intent?.getBooleanExtra(EXTRA_DND_SETUP, false) != true) return
+        intent.removeExtra(EXTRA_DND_SETUP)
+        if (!Dnd.ready(this)) requestDndSetup()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -47,6 +94,7 @@ class MainActivity : Activity() {
         screen?.updateStatus()
         Updater.onResume(this) { screen?.setUpdateStatus(it) }
         maybeTipPopups()
+        maybeDndSetup()
     }
 
     private fun maybeTipPopups() {
@@ -261,6 +309,8 @@ class SettingsScreen(private val ctx: Context, private val rebuild: () -> Unit) 
             c.addView(pillButton("Open app cloner") { open(Intent(ctx, ClonerActivity::class.java)) })
         }
 
+        dndCard()
+
         card("Updates") { c ->
             switchRow(c, "Auto update", "Check once a day and when you open the app, then download new versions for you", Updater.AUTO, true)
             c.addView(pillButton("Check for updates", outline = true) {
@@ -318,6 +368,7 @@ class SettingsScreen(private val ctx: Context, private val rebuild: () -> Unit) 
             else -> { t.text = "✓ Ready. Go to your home screen to see the glass effect."; t.setTextColor(0xFF1B8A4B.toInt()) }
         }
         duoLog?.text = DuoEffect.diagnostics()
+        updateDnd()
     }
 
     private fun a11yOn(): Boolean {
@@ -338,6 +389,112 @@ class SettingsScreen(private val ctx: Context, private val rebuild: () -> Unit) 
             try { ctx.startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Throwable) {}
             Toast.makeText(ctx, "Open Settings and search for \"Dynamic Island\"", Toast.LENGTH_LONG).show()
         }
+    }
+
+
+    // ---------- Do Not Disturb (block calls) ----------
+    private var dndSwitch: Switch? = null
+    private var dndStatus: TextView? = null
+    private var dndSetupBtn: TextView? = null
+    private var dndListHead: TextView? = null
+    private var dndList: LinearLayout? = null
+    private var dndClear: TextView? = null
+    private var dndListOpen = false
+    private var dndUpdating = false
+
+    private fun dndCard() {
+        card("Do Not Disturb (Block Calls)") { c ->
+            val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(6), 0, dp(6)) }
+            val texts = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+            texts.addView(TextView(ctx).apply { text = "Do Not Disturb"; textSize = 15f; setTextColor(INK) })
+            texts.addView(TextView(ctx).apply { text = "No call rings or pops up. Calls only show in your call history."; textSize = 12.5f; setTextColor(MUTED) })
+            row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val sw = Switch(ctx)
+            val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+            sw.thumbTintList = ColorStateList(states, intArrayOf(PINK, 0xFFF5F0F3.toInt()))
+            sw.trackTintList = ColorStateList(states, intArrayOf(0xFFFF9CC8.toInt(), 0xFFD9C6D0.toInt()))
+            sw.isChecked = Dnd.isOn(ctx)
+            sw.setOnCheckedChangeListener { _, on ->
+                if (dndUpdating) return@setOnCheckedChangeListener
+                Dnd.setOn(ctx, on)
+                if (on && !Dnd.ready(ctx)) (ctx as? MainActivity)?.requestDndSetup()
+                updateDnd()
+            }
+            row.addView(sw)
+            row.setOnClickListener { sw.toggle() }
+            c.addView(row)
+            dndSwitch = sw
+
+            // Allow mobile data calls switch
+            val drow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(6), 0, dp(6)) }
+            val dtexts = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+            dtexts.addView(TextView(ctx).apply { text = "Allow mobile data calls (WhatsApp, Telegram, etc.)"; textSize = 15f; setTextColor(INK) })
+            dtexts.addView(TextView(ctx).apply { text = "When Do Not Disturb is on, internet calls can still come in and ring."; textSize = 12.5f; setTextColor(MUTED) })
+            drow.addView(dtexts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val dsw = Switch(ctx)
+            dsw.thumbTintList = ColorStateList(states, intArrayOf(PINK, 0xFFF5F0F3.toInt()))
+            dsw.trackTintList = ColorStateList(states, intArrayOf(0xFFFF9CC8.toInt(), 0xFFD9C6D0.toInt()))
+            dsw.isChecked = Dnd.allowDataCalls(ctx)
+            dsw.setOnCheckedChangeListener { _, on -> Dnd.setAllowDataCalls(ctx, on) }
+            drow.addView(dsw)
+            drow.setOnClickListener { dsw.toggle() }
+            c.addView(drow)
+
+            dndStatus = TextView(ctx).apply { textSize = 13f; setPadding(0, dp(6), 0, dp(4)) }
+            c.addView(dndStatus)
+            dndSetupBtn = pillButton("Allow call blocking", outline = false) { (ctx as? MainActivity)?.requestDndSetup() }
+            c.addView(dndSetupBtn)
+
+            dndListHead = TextView(ctx).apply {
+                textSize = 14f; setTextColor(PINK_DARK); typeface = Typeface.DEFAULT_BOLD
+                setPadding(0, dp(12), 0, dp(4))
+                setOnClickListener { dndListOpen = !dndListOpen; updateDnd() }
+            }
+            c.addView(dndListHead)
+            dndList = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+            c.addView(dndList)
+            dndClear = pillButton("Clear list", outline = true) { Dnd.clearBlocked(ctx); updateDnd() }
+            c.addView(dndClear)
+
+            c.addView(TextView(ctx).apply {
+                text = "Blocks mobile (SIM) calls silently and leaves them in your call history. If you turn off mobile data calls, internet calls like WhatsApp are hidden and their ringing notification is dismissed, but Android doesn't let one app fully reject another app's internet call.\n\nQuick switch: swipe down from the top of your phone, tap the pencil to edit, and add the \"Call DND\" tile."
+                textSize = 12.5f; setTextColor(MUTED); setPadding(0, dp(8), 0, 0)
+            })
+            updateDnd()
+        }
+    }
+
+    private fun updateDnd() {
+        val sw = dndSwitch ?: return
+        val on = Dnd.isOn(ctx)
+        if (sw.isChecked != on) { dndUpdating = true; sw.isChecked = on; dndUpdating = false }
+        val ready = Dnd.ready(ctx)
+        val st = dndStatus
+        if (st != null) {
+            when {
+                !Dnd.supported() -> { st.text = "Call blocking needs Android 9 or newer."; st.setTextColor(MUTED) }
+                !ready -> { st.text = "Tap to allow call blocking"; st.setTextColor(0xFFC62828.toInt()) }
+                on -> { st.text = "\u2713 Call blocker ready. Do Not Disturb is ON: calls are blocked silently."; st.setTextColor(0xFF1B8A4B.toInt()) }
+                else -> { st.text = "\u2713 Call blocker ready. Switch it on to block calls."; st.setTextColor(0xFF1B8A4B.toInt()) }
+            }
+        }
+        dndSetupBtn?.visibility = if (Dnd.supported() && !ready) View.VISIBLE else View.GONE
+
+        val list = Dnd.blocked(ctx)
+        dndListHead?.text = "Calls blocked while DND was on (${list.size})  " + if (dndListOpen) "\u25b2" else "\u25bc"
+        val box = dndList ?: return
+        box.removeAllViews()
+        if (dndListOpen) {
+            if (list.isEmpty()) box.addView(TextView(ctx).apply { text = "No blocked calls yet."; textSize = 13f; setTextColor(MUTED) })
+            val fmt = java.text.SimpleDateFormat("d MMM, h:mm a", java.util.Locale.getDefault())
+            list.forEach { b ->
+                box.addView(TextView(ctx).apply {
+                    text = "${b.number}   •   ${fmt.format(java.util.Date(b.time))}"
+                    textSize = 13.5f; setTextColor(INK); setPadding(0, dp(3), 0, dp(3))
+                })
+            }
+        }
+        dndClear?.visibility = if (dndListOpen && list.isNotEmpty()) View.VISIBLE else View.GONE
     }
 
     // ---------- UI helpers ----------

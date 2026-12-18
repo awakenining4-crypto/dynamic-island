@@ -233,6 +233,8 @@ object Island : IslandActions {
 
     private fun onCall(n: NotifItem) {
         val s = settings ?: return
+        val app = host
+        if (n.incoming && app != null && Dnd.suppressCall(app, n.pkg)) return
         if (!s.call) return
         val v = view ?: return
         call = n

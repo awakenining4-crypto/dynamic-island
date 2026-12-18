@@ -75,6 +75,11 @@ class IslandNotificationService : NotificationListenerService() {
         val text = (ex.getCharSequence(Notification.EXTRA_TEXT) ?: ex.getCharSequence(Notification.EXTRA_BIG_TEXT))?.toString()?.trim() ?: ""
 
         if (n.category == Notification.CATEGORY_CALL) { handleCall(sbn, n, title, text); return }
+        // Do Not Disturb: hide a missed-call notification from the dialer if one slips through.
+        if (n.category == Notification.CATEGORY_MISSED_CALL && Dnd.suppressCall(this, sbn.packageName) && sbn.postTime >= Prefs.sp(this).getLong(Dnd.SINCE, 0L)) {
+            try { cancelNotification(sbn.key) } catch (_: Throwable) {}
+            return
+        }
 
         if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
         if (sbn.isOngoing || n.flags and Notification.FLAG_FOREGROUND_SERVICE != 0) return
@@ -96,6 +101,16 @@ class IslandNotificationService : NotificationListenerService() {
     }
 
     private fun handleCall(sbn: StatusBarNotification, n: Notification, title: String, text: String) {
+        // Do Not Disturb: hide phone-call pop-ups; internet calls (WhatsApp, ...) stay unless "Allow mobile data calls" is off.
+        if (Dnd.suppressCall(this, sbn.packageName)) {
+            if (!Dnd.isPhoneApp(sbn.packageName)) {
+                // Internet call: dismiss its incoming-call notification if it is still ringing (can't hang up the call itself).
+                val ringing = sbn.notification?.fullScreenIntent != null ||
+                    (sbn.notification?.actions?.any { it.title?.toString()?.contains(Regex("answer|accept|decline|reject", RegexOption.IGNORE_CASE)) == true } == true)
+                if (ringing) try { cancelNotification(sbn.key) } catch (_: Throwable) {}
+            }
+            return
+        }
         val ex = n.extras
         var answer: PendingIntent? = null
         var decline: PendingIntent? = null
