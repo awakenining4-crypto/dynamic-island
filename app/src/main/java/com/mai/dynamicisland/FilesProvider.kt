@@ -17,7 +17,7 @@ class FilesProvider : ContentProvider() {
         fun updatesDir(ctx: Context) = File(ctx.cacheDir, "updates").apply { mkdirs() }
         fun uri(ctx: Context, f: File): Uri = Uri.parse("content://${ctx.packageName}.files/${Uri.encode(f.name)}")
         fun mime(name: String) = when (name.substringAfterLast('.').lowercase()) {
-            "mp4" -> "video/mp4"; "wav" -> "audio/wav"; "m4a" -> "audio/mp4"
+            "mp4" -> "video/mp4"; "wav" -> "audio/wav"; "m4a" -> "audio/mp4"; "mp3" -> "audio/mpeg"; "ogg" -> "audio/ogg"; "aac" -> "audio/aac"
             "apk" -> "application/vnd.android.package-archive"
             else -> "application/octet-stream"
         }

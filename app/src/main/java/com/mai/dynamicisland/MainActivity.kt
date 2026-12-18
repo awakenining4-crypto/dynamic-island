@@ -251,6 +251,16 @@ class SettingsScreen(private val ctx: Context, private val rebuild: () -> Unit) 
             c.addView(pillButton("Open studio") { open(Intent(ctx, StudioActivity::class.java)) })
         }
 
+        card("Voice Translator") { c ->
+            c.addView(TextView(ctx).apply { text = "Translate any voice note or speech to English or any language, and send a spoken voice note back."; textSize = 13f; setTextColor(MUTED); setPadding(0, 0, 0, dp(4)) })
+            c.addView(pillButton("Open voice translator") { open(Intent(ctx, TranslatorActivity::class.java)) })
+        }
+
+        card("App Cloner") { c ->
+            c.addView(TextView(ctx).apply { text = "Clone apps on your phone to install 2, 3, 4 or more separate copies."; textSize = 13f; setTextColor(MUTED); setPadding(0, 0, 0, dp(4)) })
+            c.addView(pillButton("Open app cloner") { open(Intent(ctx, ClonerActivity::class.java)) })
+        }
+
         card("Updates") { c ->
             switchRow(c, "Auto update", "Check once a day and when you open the app, then download new versions for you", Updater.AUTO, true)
             c.addView(pillButton("Check for updates", outline = true) {

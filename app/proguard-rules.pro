@@ -1,1 +1,4 @@
 -keep class com.mai.dynamicisland.** extends android.app.Service { *; }
+-keep class com.mai.dynamicisland.CloneInstallReceiver { *; }
+-keep class com.android.apksig.** { *; }
+-dontwarn com.android.apksig.**

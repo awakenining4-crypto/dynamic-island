@@ -90,6 +90,44 @@ class Gradio(private val base: String, private val token: String?) {
         throw Busy("Connection to the voice server was cut")
     }
 
+    /** Runs an endpoint and returns the first string output. */
+    fun callForText(api: String, data: JSONArray, cancelled: () -> Boolean = { false }): String {
+        val c = open("$base/gradio_api/call/$api")
+        c.requestMethod = "POST"; c.doOutput = true
+        c.setRequestProperty("Content-Type", "application/json")
+        c.outputStream.use { it.write(JSONObject().put("data", data).toString().toByteArray()) }
+        val id = JSONObject(readAll(c)).getString("event_id")
+        val r = open("$base/gradio_api/call/$api/$id")
+        if (r.responseCode !in 200..299) readAll(r)
+        BufferedReader(InputStreamReader(r.inputStream)).use { br ->
+            var event = ""
+            while (true) {
+                if (cancelled()) throw VoiceTranslator.Cancelled()
+                val line = br.readLine() ?: break
+                when {
+                    line.startsWith("event:") -> event = line.substring(6).trim()
+                    line.startsWith("data:") -> {
+                        val d = line.substring(5).trim()
+                        if (event == "error") {
+                            val msg = if (d == "null") "The server failed" else d
+                            if (msg.contains("quota", true) || msg.contains("limit", true) || msg.contains("GPU", false)) throw Busy(msg)
+                            throw Exception(msg.take(200))
+                        }
+                        if (event == "complete") {
+                            val arr = JSONArray(d)
+                            for (i in 0 until arr.length()) {
+                                val s = arr.optString(i, "")
+                                if (s.isNotEmpty() && s != "null") return s
+                            }
+                            throw Exception("The server returned no text")
+                        }
+                    }
+                }
+            }
+        }
+        throw Busy("Connection to the server was cut")
+    }
+
     fun download(url: String, out: File): File {
         val c = open(url)
         if (c.responseCode !in 200..299) readAll(c)
