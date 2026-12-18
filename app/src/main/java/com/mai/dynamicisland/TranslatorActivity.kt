@@ -57,10 +57,17 @@ class TranslatorActivity : Activity() {
     private lateinit var playBtn: TextView
     private lateinit var sendBtn: TextView
     private lateinit var saveClipBtn: TextView
+    private var loadedRowRef: LinearLayout? = null
 
     private val recording = AtomicBoolean(false)
     private var recordThread: Thread? = null
     private var recordedWav: File? = null
+    private var loadedAudio: File? = null
+    private var inputPlayer: MediaPlayer? = null
+    private lateinit var loadedBadge: TextView
+    private lateinit var playInputBtn: TextView
+    private lateinit var voiceSpinner: Spinner
+    private var voiceChoices: List<Pair<String, File?>> = emptyList()
 
     private var speechRecognizer: SpeechRecognizer? = null
     private val listeningLive = AtomicBoolean(false)
@@ -128,7 +135,15 @@ class TranslatorActivity : Activity() {
                     putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("audio/*", "video/*"))
                 }
                 startActivityForResult(i, REQ_PICK_MEDIA)
-            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) })
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+
+            val loadedRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE }
+            loadedBadge = TextView(this).apply { textSize = 13f; setTextColor(T_PINK_DARK); typeface = Typeface.DEFAULT_BOLD }
+            loadedRow.addView(loadedBadge, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            playInputBtn = pillButton("Play recording", outline = true) { toggleInputPlay() }
+            loadedRow.addView(playInputBtn)
+            c.addView(loadedRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+            loadedRowRef = loadedRow
 
             inputBox = EditText(this).apply {
                 hint = "Type here, or record / pick a voice note above…"
@@ -161,7 +176,12 @@ class TranslatorActivity : Activity() {
                 adapter = ArrayAdapter(this@TranslatorActivity, android.R.layout.simple_spinner_dropdown_item, VoiceTranslator.TARGET_LANGUAGES)
                 setSelection(0) // English (Nigeria) by default
             }
-            c.addView(targetSpinner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) })
+            c.addView(targetSpinner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+
+            c.addView(TextView(this).apply { text = "Voice for the voice note"; textSize = 12.5f; setTextColor(T_MUTED) })
+            voiceSpinner = Spinner(this)
+            c.addView(voiceSpinner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) })
+            refreshVoiceChoices()
 
             val actionRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             translateBtn = pillButton("Translate & make voice note", outline = false) { runTranslateAndSpeak() }
@@ -219,6 +239,7 @@ class TranslatorActivity : Activity() {
         super.onDestroy()
         stopRecordingInternal()
         stopPlayer()
+        try { inputPlayer?.release() } catch (_: Exception) {}
         try { speechRecognizer?.destroy() } catch (_: Exception) {}
     }
 
@@ -244,7 +265,10 @@ class TranslatorActivity : Activity() {
             recordBtn.text = "Record voice"
             val wav = recordedWav
             if (wav != null && wav.exists() && wav.length() > 1000) {
+                showLoaded(wav, "Recorded")
                 transcribeFileAsync(wav)
+            } else {
+                statusLine.text = "Nothing was recorded. Tap Record voice and speak, then tap Stop recording."
             }
             return
         }
@@ -275,7 +299,12 @@ class TranslatorActivity : Activity() {
             val buf = ShortArray(minBuf / 2)
             try {
                 ar.startRecording()
+                val started = System.currentTimeMillis()
                 while (recording.get()) {
+                    if (System.currentTimeMillis() - started > 180_000) {
+                        runOnUiThread { if (recording.get()) toggleRecording() }
+                        break
+                    }
                     val n = ar.read(buf, 0, buf.size)
                     if (n > 0) {
                         for (i in 0 until n) {
@@ -300,7 +329,7 @@ class TranslatorActivity : Activity() {
 
     private fun stopRecordingInternal() {
         recording.set(false)
-        try { recordThread?.join(1500) } catch (_: Exception) {}
+        try { recordThread?.join(5000) } catch (_: Exception) {}
         recordThread = null
     }
 
@@ -327,7 +356,12 @@ class TranslatorActivity : Activity() {
                     override fun onError(error: Int) {
                         listeningLive.set(false)
                         liveMicBtn.text = "Live mic"
-                        statusLine.text = "Live mic stopped (code $error). You can use Record voice instead."
+                        statusLine.text = when (error) {
+                            SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Didn't hear anything. Tap Live mic and speak again, or use Record voice."
+                            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Mic permission is needed. Allow it and try again."
+                            SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Live mic needs internet. Use Record voice instead."
+                            else -> "Live mic stopped. You can use Record voice instead."
+                        }
                     }
                     override fun onResults(results: Bundle?) {
                         listeningLive.set(false)
@@ -372,9 +406,20 @@ class TranslatorActivity : Activity() {
         Thread {
             try {
                 val wav = File(cacheDir, "pick_${System.currentTimeMillis()}.wav")
-                val pcm = Media.decodeFile(this, uri, 120_000_000L)
+                val local = File(cacheDir, "pick_src_${System.currentTimeMillis()}")
+                contentResolver.openInputStream(uri)?.use { i -> local.outputStream().use { o -> i.copyTo(o) } }
+                    ?: throw VoiceTranslator.UserError("Could not open that file.")
+                if (local.length() == 0L) { local.delete(); throw VoiceTranslator.UserError("That file is empty.") }
+                val pcm = try {
+                    Media.decodeFile(this, Uri.fromFile(local), 180_000_000L)
+                } catch (e: Exception) {
+                    local.delete()
+                    throw VoiceTranslator.UserError("Could not read the sound in that file. Try a voice note, MP3, M4A, OGG/OPUS or MP4 file.")
+                }
+                local.delete()
                 if (jobCancelled.get()) throw VoiceTranslator.Cancelled()
                 pcm.resample(16000).writeWav(wav)
+                runOnUiThread { showLoaded(wav, "Loaded") }
                 val token = Prefs.sp(this).getString("hf_token", null)
                 val text = VoiceTranslator.transcribeWav(wav, token, { jobCancelled.get() }) { msg ->
                     runOnUiThread { statusLine.text = msg }
@@ -387,7 +432,7 @@ class TranslatorActivity : Activity() {
             } catch (_: VoiceTranslator.Cancelled) {
                 runOnUiThread { finishJob("Cancelled.") }
             } catch (e: Exception) {
-                runOnUiThread { finishJob("Could not transcribe: ${e.message ?: "error"}") }
+                runOnUiThread { finishJob(friendly(e, "Could not turn that audio into text. Please try again.")) }
             }
         }.start()
     }
@@ -408,7 +453,7 @@ class TranslatorActivity : Activity() {
             } catch (_: VoiceTranslator.Cancelled) {
                 runOnUiThread { finishJob("Cancelled.") }
             } catch (e: Exception) {
-                runOnUiThread { finishJob("Could not transcribe: ${e.message ?: "error"}") }
+                runOnUiThread { finishJob(friendly(e, "Could not turn that audio into text. Please try again.")) }
             }
         }.start()
     }
@@ -431,41 +476,51 @@ class TranslatorActivity : Activity() {
 
                 val outDir = FilesProvider.dir(this)
                 val ts = System.currentTimeMillis()
-                val mp3Out = File(outDir, "voice_note_${dst.code}_$ts.mp3")
                 val token = Prefs.sp(this).getString("hf_token", null)
+                val choice = voiceChoices.getOrNull(voiceSpinner.selectedItemPosition)
+                val sample = choice?.second
 
                 var finalFile: File
-                var note = "Voice note ready!"
-                try {
-                    finalFile = VoiceTranslator.synthesizeOnlineMp3(
-                        text = tr.translatedText,
-                        lang = dst,
-                        outFile = mp3Out,
-                        token = token,
-                        cancelled = { jobCancelled.get() },
-                        status = { msg -> runOnUiThread { statusLine.text = msg } }
-                    )
-                } catch (e: VoiceTranslator.Cancelled) {
-                    throw e
-                } catch (_: Exception) {
-                    // Fallback to Android TextToSpeech.synthesizeToFile
-                    runOnUiThread { statusLine.text = "Using phone voice for ${dst.name}…" }
-                    val wavOut = File(outDir, "voice_note_${dst.code}_$ts.wav")
-                    val ok = synthesizeWithAndroidTts(tr.translatedText, dst.code, wavOut)
-                    if (ok && wavOut.exists() && wavOut.length() > 500) {
-                        finalFile = wavOut
-                    } else {
-                        // Last resort: use Nigerian English neural voice so user still gets audio
-                        val fallbackLang = VoiceTranslator.TARGET_LANGUAGES.first()
-                        finalFile = VoiceTranslator.synthesizeOnlineMp3(
-                            text = tr.translatedText,
-                            lang = fallbackLang,
-                            outFile = mp3Out,
-                            token = token,
-                            cancelled = { jobCancelled.get() },
-                            status = { msg -> runOnUiThread { statusLine.text = msg } }
+                var note: String
+                if (sample != null && VoiceTranslator.cloneSupports(dst)) {
+                    try {
+                        finalFile = VoiceTranslator.speakCloned(
+                            tr.translatedText, dst, sample, File(outDir, "voice_note_${dst.code}_$ts.wav"), token,
+                            { jobCancelled.get() }, { msg -> runOnUiThread { statusLine.text = msg } }
                         )
-                        note = "Voice note ready (phone had no ${dst.name} voice pack, used Nigerian voice)."
+                        note = "Voice note ready in the saved voice!"
+                    } catch (e: VoiceTranslator.Cancelled) {
+                        throw e
+                    } catch (_: Exception) {
+                        if (jobCancelled.get()) throw VoiceTranslator.Cancelled()
+                        runOnUiThread { statusLine.text = "Saved voice server is busy, using a natural voice…" }
+                        val r = VoiceTranslator.makeVoiceNote(tr.translatedText, dst, File(outDir, "voice_note_${dst.code}_$ts"), token,
+                            { jobCancelled.get() }, { msg -> runOnUiThread { statusLine.text = msg } }, presetVoice("preset_woman", R.raw.preset_woman))
+                        finalFile = r.file
+                        note = "The saved voice server was busy, so a natural voice was used."
+                    }
+                } else {
+                    try {
+                        val r = VoiceTranslator.makeVoiceNote(
+                            text = tr.translatedText, lang = dst, outBase = File(outDir, "voice_note_${dst.code}_$ts"), token = token,
+                            cancelled = { jobCancelled.get() }, status = { msg -> runOnUiThread { statusLine.text = msg } },
+                            neuralBackupSample = presetVoice("preset_woman", R.raw.preset_woman)
+                        )
+                        finalFile = r.file
+                        note = r.note
+                        if (sample != null) note += " (Saved voices can't speak ${dst.name} yet.)"
+                    } catch (e: VoiceTranslator.Cancelled) {
+                        throw e
+                    } catch (_: Exception) {
+                        if (jobCancelled.get()) throw VoiceTranslator.Cancelled()
+                        runOnUiThread { statusLine.text = "Online voices are busy, trying the phone's voice for ${dst.name}…" }
+                        val wavOut = File(outDir, "voice_note_${dst.code}_$ts.wav")
+                        if (synthesizeWithAndroidTts(tr.translatedText, dst.code, wavOut)) {
+                            finalFile = wavOut
+                            note = "Voice note ready, but the natural voice servers were busy, so the phone's basic voice was used."
+                        } else {
+                            throw VoiceTranslator.UserError("The natural voice servers are busy right now. Your translation is shown above. Please try the voice note again in a minute.")
+                        }
                     }
                 }
 
@@ -475,7 +530,7 @@ class TranslatorActivity : Activity() {
             } catch (_: VoiceTranslator.Cancelled) {
                 runOnUiThread { finishJob("Cancelled.") }
             } catch (e: Exception) {
-                runOnUiThread { finishJob("Error: ${e.message ?: "failed"}") }
+                runOnUiThread { finishJob(friendly(e, "Something went wrong. Please try again.")) }
             }
         }.start()
     }
@@ -510,6 +565,62 @@ class TranslatorActivity : Activity() {
             return false
         } finally {
             try { tts?.shutdown() } catch (_: Exception) {}
+        }
+    }
+
+    private fun friendly(e: Exception, fallback: String): String = when (e) {
+        is VoiceTranslator.UserError -> e.message ?: fallback
+        is java.net.UnknownHostException, is java.net.ConnectException, is java.net.SocketTimeoutException -> "No internet connection or the server is slow. Check your internet and try again."
+        else -> fallback
+    }
+
+    private fun refreshVoiceChoices() {
+        val list = arrayListOf<Pair<String, File?>>("Natural voice" to null)
+        list.add("Woman (preset)" to presetVoice("preset_woman", R.raw.preset_woman))
+        list.add("Man (preset)" to presetVoice("preset_man", R.raw.preset_man))
+        File(filesDir, "voices").listFiles()?.sortedBy { it.lastModified() }?.forEach { list.add(it.nameWithoutExtension to it) }
+        voiceChoices = list
+        voiceSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, list.map { it.first })
+    }
+
+    private fun presetVoice(name: String, res: Int): File {
+        val f = File(filesDir, "$name.m4a")
+        if (!f.exists()) resources.openRawResource(res).use { i -> f.outputStream().use { i.copyTo(it) } }
+        return f
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::voiceSpinner.isInitialized) refreshVoiceChoices()
+    }
+
+    private fun showLoaded(f: File, verb: String) {
+        loadedAudio = f
+        val secs = VoiceTranslator.wavSeconds(f)
+        loadedBadge.text = "$verb " + String.format(Locale.US, "%.1f", secs) + "s"
+        loadedRowRef?.visibility = View.VISIBLE
+    }
+
+    private fun toggleInputPlay() {
+        if (inputPlayer != null) {
+            try { inputPlayer?.stop() } catch (_: Exception) {}
+            try { inputPlayer?.release() } catch (_: Exception) {}
+            inputPlayer = null
+            playInputBtn.text = "Play recording"
+            return
+        }
+        val f = loadedAudio ?: return
+        try {
+            inputPlayer = MediaPlayer().apply {
+                setDataSource(f.absolutePath)
+                setOnCompletionListener { toggleInputPlay() }
+                prepare()
+                start()
+            }
+            playInputBtn.text = "Stop"
+        } catch (_: Exception) {
+            inputPlayer = null
+            Toast.makeText(this, "Could not play that recording.", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -574,8 +685,9 @@ class TranslatorActivity : Activity() {
         val uri = FilesProvider.uri(this, f)
         val mime = FilesProvider.mime(f.name)
         val share = Intent(Intent.ACTION_SEND).apply {
-            type = mime
+            type = if (mime.startsWith("audio/")) "audio/*" else mime
             putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newUri(contentResolver, f.name, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         startActivity(Intent.createChooser(share, "Send voice note"))

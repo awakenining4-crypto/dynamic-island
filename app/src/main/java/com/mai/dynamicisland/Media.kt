@@ -45,6 +45,51 @@ class Pcm(val rate: Int, val data: ShortArray) {
             return Pcm(rate, out)
         }
 
+        /**
+         * Joins spoken pieces naturally: trims long silence at the edges of each piece (keeps a short
+         * natural tail), fades each edge over 8 ms so there are no clicks, and leaves a short breath
+         * pause (~240 ms) between pieces.
+         */
+        fun joinNatural(parts: List<Pcm>, pauseMs: Int = 240): Pcm {
+            val good = parts.filter { it.data.isNotEmpty() }
+            if (good.isEmpty()) return Pcm(24000, ShortArray(0))
+            val rate = good.first().rate
+            val trimmed = good.map { trimEdges(it.resample(rate)) }
+            val pause = rate * pauseMs / 1000
+            val out = ShortArray(trimmed.sumOf { it.data.size } + pause * (trimmed.size - 1))
+            var o = 0
+            trimmed.forEachIndexed { i, p ->
+                System.arraycopy(p.data, 0, out, o, p.data.size); o += p.data.size
+                if (i < trimmed.size - 1) o += pause
+            }
+            return Pcm(rate, out)
+        }
+
+        private fun trimEdges(p: Pcm): Pcm {
+            val d = p.data
+            if (d.isEmpty()) return p
+            var peak = 0
+            for (s in d) { val a = kotlin.math.abs(s.toInt()); if (a > peak) peak = a }
+            val thr = maxOf(250, peak / 40)
+            var s0 = 0
+            while (s0 < d.size && kotlin.math.abs(d[s0].toInt()) < thr) s0++
+            var e0 = d.size
+            while (e0 > s0 && kotlin.math.abs(d[e0 - 1].toInt()) < thr) e0--
+            if (s0 >= e0) return p
+            val keepBefore = p.rate * 40 / 1000
+            val keepAfter = p.rate * 120 / 1000
+            val a = (s0 - keepBefore).coerceAtLeast(0)
+            val b = (e0 + keepAfter).coerceAtMost(d.size)
+            val out = d.copyOfRange(a, b)
+            val fade = (p.rate * 8 / 1000).coerceAtMost(out.size / 2)
+            for (i in 0 until fade) {
+                val g = i.toFloat() / fade
+                out[i] = (out[i] * g).toInt().toShort()
+                out[out.size - 1 - i] = (out[out.size - 1 - i] * g).toInt().toShort()
+            }
+            return Pcm(p.rate, out)
+        }
+
         /** Reads a WAV file (16-bit, 32-bit int/float, 8-bit; any channels) into mono PCM. */
         fun readWav(f: File): Pcm {
             val b = ByteBuffer.wrap(f.readBytes()).order(ByteOrder.LITTLE_ENDIAN)

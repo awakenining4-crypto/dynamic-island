@@ -16,10 +16,15 @@ object Voice {
 
     private class Tts(val name: String, val base: String, val api: String, val args: (String, Any) -> JSONArray)
 
+    /**
+     * Natural cloned-voice servers, tried in order. Settings are tuned for a natural, human delivery:
+     * exaggeration 0.45 (not over-acted), temperature 0.7 (steady, fewer odd sounds), pace 0.45 (natural speed).
+     * Chatterbox Unlimited is first because the fast GPU Space often fails with "quota" / empty errors.
+     */
     private val ttsBackends = listOf(
-        Tts("Chatterbox (fast)", "https://resembleai-chatterbox.hf.space", "generate_tts_audio") { t, a -> JSONArray().put(t).put(a).put(0.5).put(0.8).put(0).put(0.5).put(false) },
-        Tts("Chatterbox", "https://olavaud-chatterbox-unlimited.hf.space", "generate") { t, a -> JSONArray().put(t).put(a).put(0.5).put(0.8).put(0).put(0.5) },
-        Tts("XTTS", "https://quinoad-voice-clone-multilingual.hf.space", "predict") { t, a -> JSONArray().put(t).put(a).put("en") },
+        Tts("Chatterbox", "https://olavaud-chatterbox-unlimited.hf.space", "generate") { t, a -> JSONArray().put(t).put(a).put(0.45).put(0.7).put(0).put(0.45) },
+        Tts("Chatterbox (fast)", "https://resembleai-chatterbox.hf.space", "generate_tts_audio") { t, a -> JSONArray().put(t).put(a).put(0.45).put(0.7).put(0).put(0.45).put(false) },
+        Tts("Chatterbox Multilingual", "https://resembleai-chatterbox-multilingual-tts.hf.space", "generate_tts_audio") { t, a -> JSONArray().put(t).put("en").put(a).put(0.45).put(0.7).put(0).put(0.45) },
     )
     private const val VC_BASE = "https://angelarose210-chatterbox-vc.hf.space"
 
@@ -63,7 +68,7 @@ object Voice {
                     val f = g.download(g.callForFile(be.api, be.args(p, ref)), File(work, "part$i.wav"))
                     pcm.add(Pcm.readWav(f))
                 }
-                return Pcm.concat(pcm, 180)
+                return Pcm.joinNatural(pcm, 240)
             } catch (e: Exception) {
                 if (e is Cancelled || cancelled) throw Cancelled()
                 lastErr = e

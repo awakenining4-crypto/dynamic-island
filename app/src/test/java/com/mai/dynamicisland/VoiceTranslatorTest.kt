@@ -37,14 +37,14 @@ class VoiceTranslatorTest {
             // Test Edge-TTS neural Nigerian English
             val enNg = VoiceTranslator.TARGET_LANGUAGES.first { it.name.contains("Nigeria") }
             val enFile = File(dir, "en_ng.mp3")
-            VoiceTranslator.synthesizeOnlineMp3("Hello, your translated voice note is ready.", enNg, enFile, null)
-            assertTrue("en_ng.mp3 must be > 1KB, was ${enFile.length()}", enFile.exists() && enFile.length() > 1000)
+            VoiceTranslator.makeVoiceNote("Hello, your translated voice note is ready.", enNg, File(dir, "en_ng"), null)
+            assertTrue("en_ng.mp3 must be > 1KB, was ${enFile.length()}", File(dir, "en_ng.mp3").let { it.exists() && it.length() > 1000 })
 
             // Test Google Translate TTS fallback (Hausa)
             val ha = VoiceTranslator.TARGET_LANGUAGES.first { it.code == "ha" }
             val haFile = File(dir, "ha.mp3")
-            VoiceTranslator.synthesizeOnlineMp3("Sannu, ina kwana?", ha, haFile, null)
-            assertTrue("ha.mp3 must be > 1KB, was ${haFile.length()}", haFile.exists() && haFile.length() > 1000)
+            VoiceTranslator.makeVoiceNote("Sannu, ina kwana?", ha, File(dir, "ha"), null)
+            assertTrue("ha.mp3 must be > 1KB, was ${haFile.length()}", File(dir, "ha.mp3").let { it.exists() && it.length() > 1000 })
         } finally {
             dir.deleteRecursively()
         }
